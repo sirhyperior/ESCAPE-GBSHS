@@ -2,6 +2,9 @@
   'use strict';
 
   const MASTER_GAIN = 0.72;
+  const RESTING_BPM = 60;
+  const MAX_HEARTBEAT_BPM = 160;
+  const ALERT_BPM = { warning: 94, search: 114, chase: 142 };
   const AudioContext = root.AudioContext || root.webkitAudioContext;
 
   function loadSample(path) {
@@ -17,11 +20,12 @@
     const latch = loadSample('assets/audio/metal-latch.ogg');
     const doorOpen = loadSample('assets/audio/door-open.mp3');
     const doorClose = loadSample('assets/audio/door-close.wav');
+    const heartbeat = loadSample('assets/audio/heartbeat.wav');
     const steps = {
       concrete: [loadSample('assets/audio/step-concrete-1.ogg'), loadSample('assets/audio/step-concrete-2.ogg')],
       wood: [loadSample('assets/audio/step-wood-1.ogg'), loadSample('assets/audio/step-wood-2.ogg')],
     };
-    const samples = [scare, escape, impact, latch, doorOpen, doorClose, ...steps.concrete, ...steps.wood];
+    const samples = [scare, escape, impact, latch, doorOpen, doorClose, heartbeat, ...steps.concrete, ...steps.wood];
     scare.volume = MASTER_GAIN;
     let context;
     let output;
@@ -32,7 +36,8 @@
     let stride = 0.25;
     let stepSide = 0;
     let breath = 0.45;
-    let pulse = 1;
+    let heartRate = RESTING_BPM;
+    let beatProgress = 0;
 
     async function unlock() {
       if (!enabled || !AudioContext) return false;
@@ -76,7 +81,8 @@
       if (!enabled) samples.forEach(stopSample);
       stride = 0.25;
       breath = 0.45;
-      pulse = 1;
+      heartRate = RESTING_BPM;
+      beatProgress = 0;
       if (!output) return;
 
       const now = context.currentTime;
@@ -109,6 +115,11 @@
 
     function setAtmosphere(playing) {
       atmosphere = playing;
+      if (!playing) {
+        stopSample(heartbeat);
+        heartRate = RESTING_BPM;
+        beatProgress = 0;
+      }
       if (roomTone) roomTone.gain.setTargetAtTime(playing ? 0.042 : 0, context.currentTime, 0.14);
     }
 
@@ -168,12 +179,21 @@
       noiseVoice(now + length + 0.07, length * 1.15, length * 0.21, volume, 940, 500);
     }
 
-    function heartbeat(now) {
-      tone(now, 0.16, 0.24, 85, 47);
-      tone(now + 0.118, 0.135, 0.16, 69, 42);
+    function updateHeartbeat(alert, moving, sprinting, exhausted, elapsed) {
+      const exertion = sprinting ? 120 : exhausted ? 99 : moving ? 73 : RESTING_BPM;
+      const threat = ALERT_BPM[alert] ?? RESTING_BPM;
+      const target = alert === 'chase' && sprinting ? MAX_HEARTBEAT_BPM : Math.max(exertion, threat);
+      const response = target > heartRate ? 0.5 : 2.2;
+      heartRate += (target - heartRate) * (1 - Math.exp(-elapsed / response));
+      beatProgress += heartRate * elapsed / 60;
+      if (beatProgress < 1) return;
+
+      beatProgress -= 1;
+      const intensity = (heartRate - RESTING_BPM) / (MAX_HEARTBEAT_BPM - RESTING_BPM);
+      playSample(heartbeat, 0.11 + 0.53 * intensity);
     }
 
-    function update({ speed, sprinting, onWood, exhausted, alerted }, dt) {
+    function update({ speed, sprinting, onWood, exhausted, alert }, dt) {
       if (!ready() || !Number.isFinite(dt) || dt <= 0) return;
       const elapsed = Math.min(dt, 0.1);
       const now = context.currentTime + 0.006;
@@ -196,15 +216,7 @@
         breathing(now, strained);
       }
 
-      if (alerted) {
-        pulse += elapsed / (strained ? 0.64 : 0.78);
-        if (pulse >= 1) {
-          pulse %= 1;
-          heartbeat(now);
-        }
-      } else {
-        pulse = 1;
-      }
+      updateHeartbeat(alert, moving, sprinting, exhausted, elapsed);
     }
 
     function play(event) {
@@ -226,7 +238,7 @@
         tone(now, 0.3, 0.041, 121, 54);
       } else if (event === 'caught') {
         playSample(impact, 0.46, 0.82);
-        heartbeat(now);
+        playSample(heartbeat, 0.68);
       }
     }
 

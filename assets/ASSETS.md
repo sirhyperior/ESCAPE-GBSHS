@@ -15,6 +15,7 @@
 | `art/dorm-corridor.jpg` | 이전 버전의 제목 화면에서 사용한 Dquai의 [At the corridor of a classroom building in Viator High School](https://commons.wikimedia.org/wiki/File:At_the_corridor_of_a_classroom_building_in_Viator_High_School.jpg) 축소본. | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `audio/step-*.ogg`, `audio/metal-*.ogg` | Kenney의 [Impact Sounds](https://kenney.nl/assets/impact-sounds). 콘크리트·나무 발소리와 금속 충격 녹음입니다. | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 | `audio/door-open.mp3` | 사용자가 제공한 `dragon-studio-door-opening-454242.mp3`. | 미기재 |
+| `audio/heartbeat.wav` | 사용자가 제공한 `brvhrtz-heartbeat-02-225103.mp3`에서 두 박동을 추출해 간격과 음량을 조정한 샘플. | 미기재 |
 | `audio/door-close.wav` | 문짝과 걸쇠 소리를 합성한 효과음. | 프로젝트 자체 제작 |
 | `audio/door-open.wav` | 이전 버전에서 사용한 손잡이와 경첩 합성 효과음. | 프로젝트 자체 제작 |
 | `audio/door-open.ogg`, `audio/door-close.ogg` | 이전 버전에서 사용한 Mariayolanda511의 [Puerta de madera abriendo y cerrando](https://freesound.org/people/Mariayolanda511/sounds/850566/) 편집본. | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |

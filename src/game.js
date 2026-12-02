@@ -14,6 +14,7 @@
   const floorUnit = document.getElementById('floor-unit');
   const areaName = document.getElementById('area-name');
   const objective = document.getElementById('objective');
+  const keyPossession = document.getElementById('key-possession');
   const stamina = document.getElementById('stamina');
   const staminaPanel = stamina.parentElement;
   const staminaPercent = document.getElementById('stamina-percent');
@@ -346,6 +347,14 @@
     audio.play('floor');
   }
 
+  function guardAlertState() {
+    if (game.dev?.disableThreats) return '';
+    const { guards } = game.floor;
+    if (guards.some(guard => guard.mode === 'chase')) return 'chase';
+    if (guards.some(guard => guard.mode === 'search')) return 'search';
+    return guards.some(guard => guard.noticeTime > 0) ? 'warning' : '';
+  }
+
   function updateHud() {
     const special = game.area === 'study' || game.area === 'passage';
     const name = special ? placeTitle() : String(game.floor.number);
@@ -355,9 +364,10 @@
     areaName.hidden = game.area !== 'girls';
     if (!areaName.hidden && areaName.textContent !== '여자 기숙사') areaName.textContent = '여자 기숙사';
     const goal = game.area === 'study' ? '' : game.area === 'passage' ? '나가는 문 찾기' :
-      game.floor.number === 1 ? '1층 출구 찾기' : '아래층 계단 찾기';
+      core.exitNeedsKey(game) ? '출구 잠김' : game.floor.number === 1 ? '1층 출구 찾기' : '아래층 계단 찾기';
     if (objective.textContent !== goal) objective.textContent = goal;
     objective.hidden = goal === '';
+    keyPossession.hidden = game.keysCollected === 0;
     const maximum = core.maxStamina(game);
     if (stamina.max !== maximum) stamina.max = maximum;
     if (stamina.value !== game.player.stamina) stamina.value = game.player.stamina;
@@ -370,14 +380,12 @@
     if (fatigue.textContent !== fatigueMessage) fatigue.textContent = fatigueMessage;
     fatigue.hidden = fatigueMessage === '';
 
-    let status = '';
     const detected = game.cameraAlertUntil > game.time ? 'CCTV에 발각됨' : '발각됨';
-    const guards = game.dev?.disableThreats ? [] : game.floor.guards;
-    const chased = guards.some(guard => guard.mode === 'chase');
-    if (chased) status = `${detected} · 추격 중`;
-    else if (guards.some(guard => guard.mode === 'search')) status = `${detected} · 수색 중`;
-    const warning = !status && guards.some(guard => guard.noticeTime > 0);
-    if (warning) status = '발각 직전';
+    const guardAlert = guardAlertState();
+    const chased = guardAlert === 'chase';
+    const warning = guardAlert === 'warning';
+    const status = chased ? `${detected} · 추격 중` : guardAlert === 'search' ? `${detected} · 수색 중` :
+      warning ? '발각 직전' : '';
     hud.toggleAttribute('data-chase', chased);
     alert.toggleAttribute('data-warning', warning);
     if (alert.textContent !== status) alert.textContent = status;
@@ -482,8 +490,10 @@
     if (!preview) return;
     if (itemCard.dataset.item === preview.id) return;
     itemCard.dataset.item = preview.id;
-    itemName.textContent = items[preview.id].name;
-    itemDescription.textContent = items[preview.id].description;
+    const { name, description } = items[preview.id];
+    itemName.textContent = name;
+    itemDescription.hidden = !description;
+    itemDescription.textContent = description ?? '';
     setItemIcon(itemPreview, preview.id);
   }
 
@@ -636,13 +646,14 @@
     const marker = core.tileCenter(tile, floor.width);
     const { x, y } = marker;
     if (Math.hypot(x - player.x, y - player.y) > range + 1.5) return;
-    const exit = kind === 'exit';
+    const locked = kind === 'lockedExit';
+    const exit = kind === 'exit' || locked;
     const up = kind === 'up';
-    const accent = exit ? '#a9e6b9' : up ? '#a5ddec' : '#f3d991';
+    const accent = locked ? '#f0a88a' : exit ? '#a9e6b9' : up ? '#a5ddec' : '#f3d991';
     const signHeight = up ? 0.92 : 2.9;
     context.save();
     if (!core.seesTarget(floor.tiles, player, marker, NEARBY_STAIR_SIGHT, floor.width)) context.clip(playerBeam);
-    context.fillStyle = exit ? '#233e31' : up ? '#203946' : '#423c28';
+    context.fillStyle = locked ? '#432b25' : exit ? '#233e31' : up ? '#203946' : '#423c28';
     context.fillRect(x - 0.43, y - signHeight / 2, 0.86, signHeight);
     if (!up && !exit) {
       context.fillStyle = '#b8a57835';
@@ -654,7 +665,12 @@
     context.lineWidth = 0.025;
     context.strokeRect(x - 0.43, y - signHeight / 2, 0.86, signHeight);
     context.beginPath();
-    if (exit) {
+    if (locked) {
+      context.rect(x - 0.19, y - 0.03, 0.38, 0.27);
+      context.moveTo(x - 0.12, y - 0.03);
+      context.arc(x, y - 0.13, 0.12, Math.PI, 0);
+      context.lineTo(x + 0.12, y - 0.03);
+    } else if (exit) {
       context.rect(x - 0.19, y - 0.26, 0.38, 0.49);
       context.moveTo(x + 0.06, y - 0.02);
       context.lineTo(x + 0.12, y - 0.02);
@@ -675,7 +691,7 @@
     context.font = `700 0.32px ${GAME_FONT}`;
     context.textAlign = 'center';
     context.textBaseline = 'middle';
-    context.fillText(exit ? '출구' : up ? '위층' : '아래층', x, y + (up ? 0.26 : 0.61), 0.73);
+    context.fillText(locked ? '잠김' : exit ? '출구' : up ? '위층' : '아래층', x, y + (up ? 0.26 : 0.61), 0.73);
     context.restore();
   }
 
@@ -1148,7 +1164,8 @@
     if (game.area === 'passage') {
       drawPassageDoor(floor, player, playerBeam, core.tileCenter(floor.goalTile, floor.width), true, playerLight.range);
     } else {
-      drawStairSign(floor, player, playerBeam, floor.goalTile, floor.number === 1 ? 'exit' : 'down', playerLight.range);
+      const down = floor.number === 1 ? (core.exitNeedsKey(game) ? 'lockedExit' : 'exit') : 'down';
+      drawStairSign(floor, player, playerBeam, floor.goalTile, down, playerLight.range);
       drawStairSign(floor, player, playerBeam, floor.upTile, 'up', playerLight.range);
       if (floor.secret) drawPassageDoor(floor, player, playerBeam, floor.secret, false, playerLight.range);
       drawItemRoute();
@@ -1221,7 +1238,7 @@
         sprinting: player.sprinting,
         onWood: area === 'study' || floor.roomsByTile[core.tileAt(player.x, player.y, floor.width)] >= 0,
         exhausted: player.exhausted,
-        alerted: !game.dev?.disableThreats && floor.guards.some(core.isAlerted),
+        alert: guardAlertState(),
       }, STEP);
     }
     updateHud();
@@ -1320,6 +1337,7 @@
     applySoundPreference();
     if (view === 'playing' && event.detail > 0) soundToggle.blur();
   });
+  setItemIcon(keyPossession.querySelector('canvas'), 'key');
   resize();
   document.fonts.load('20px DungGeunMo').then(() => {
     sceneLayer = null;

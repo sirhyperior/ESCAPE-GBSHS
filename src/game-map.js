@@ -463,34 +463,44 @@
     return mounts;
   }
 
-  function placeRoomItems({ rooms, tiles, width, furniture }, homeRoomId, itemIds, random) {
+  function furnitureTiles({ furniture, width }) {
     const occupied = new Set();
     for (const object of furniture) {
       for (let y = object.y; y < object.y + object.height; y += 1) {
         for (let x = object.x; x < object.x + object.width; x += 1) occupied.add(tileAt(x, y, width));
       }
     }
+    return occupied;
+  }
 
+  function roomItemTiles({ tiles, width }, room, occupied) {
+    const openings = new Set(room.entrance.inside);
+    const candidates = [];
+    for (let y = room.top; y < room.top + room.height; y += 1) {
+      for (let x = room.left; x < room.left + room.width; x += 1) {
+        const tile = tileAt(x, y, width);
+        if (tiles[tile] === 0 && !occupied.has(tile) && !openings.has(tile)) candidates.push(tile);
+      }
+    }
+    return candidates;
+  }
+
+  function placeRoomItems(floor, homeRoomId, itemIds, random) {
+    const occupied = furnitureTiles(floor);
     const pickups = [];
-    for (const room of rooms) {
+    for (const room of floor.rooms) {
       if (room.id === homeRoomId) continue;
       if (!room.lounge && random() >= BEDROOM_ITEM_CHANCE) continue;
-      const openings = new Set(room.entrance.inside);
-      const candidates = [];
-      for (let y = room.top; y < room.top + room.height; y += 1) {
-        for (let x = room.left; x < room.left + room.width; x += 1) {
-          const tile = tileAt(x, y, width);
-          if (tiles[tile] === 0 && !occupied.has(tile) && !openings.has(tile)) candidates.push(tile);
-        }
-      }
-      pickups.push({ id: choose(itemIds, random), ...tileCenter(choose(candidates, random), width) });
+      const candidates = roomItemTiles(floor, room, occupied);
+      pickups.push({ id: choose(itemIds, random), ...tileCenter(choose(candidates, random), floor.width) });
     }
     return pickups;
   }
 
   const map = {
     WIDTH, HEIGHT, WALL, FURNITURE, LAYOUTS, randomSource, choose, shuffle, tileAt, tileCenter,
-    isWall, isSolid, walkableTiles, createLayout, placeRoomItems, cameraMounts, createPassage, isStudyDesk,
+    isWall, isSolid, walkableTiles, createLayout, furnitureTiles, roomItemTiles, placeRoomItems,
+    cameraMounts, createPassage, isStudyDesk,
   };
   if (typeof module === 'object' && module.exports) module.exports = map;
   else root.DormMap = map;

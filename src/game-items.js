@@ -116,6 +116,16 @@
         '..osododso..', '..osdodoso..', '..oooooooo..', '............',
       ],
     },
+    key: {
+      name: '열쇠',
+      palette: { o: '#372919', g: '#d59b45', l: '#ffe096' },
+      pixels: [
+        '............', '..oooo......', '.ogllgo.....',
+        '.ol..lo.....', '.og..goo....', '.olgggllooo.',
+        '..ogllllllo.', '...ooooogo..', '.......ogo..',
+        '.......oo...', '............', '............',
+      ],
+    },
   };
 
   if (typeof module === 'object' && module.exports) module.exports = items;

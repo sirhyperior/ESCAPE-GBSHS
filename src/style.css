@@ -88,6 +88,24 @@ body {
   font-weight: 700;
 }
 
+.key-possession {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 5px;
+  padding: 2px 7px 2px 3px;
+  border: 1px solid #846c42;
+  background: #292316;
+  color: #ffe096;
+  font-size: 12px;
+}
+
+.key-possession canvas {
+  width: 20px;
+  height: 20px;
+  image-rendering: pixelated;
+}
+
 .area-name {
   color: var(--gold);
   font-size: 14px;
@@ -419,8 +437,10 @@ body {
   font-size: 18px;
 }
 
+.item-summary .item-name { margin-bottom: 0; }
+
 .item-description {
-  margin: 0;
+  margin: 5px 0 0;
   font-size: 15px;
   line-height: 1.35;
   word-break: keep-all;

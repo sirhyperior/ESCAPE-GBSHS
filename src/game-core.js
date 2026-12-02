@@ -6,7 +6,7 @@
   const stealth = typeof module === 'object' && module.exports ? require('./game-stealth.js') : root.DormStealth;
   const {
     WIDTH, HEIGHT, WALL, LAYOUTS, randomSource, choose, shuffle, tileAt, tileCenter,
-    walkableTiles, createLayout, placeRoomItems, cameraMounts, createPassage, isStudyDesk,
+    walkableTiles, createLayout, furnitureTiles, roomItemTiles, placeRoomItems, cameraMounts, createPassage, isStudyDesk,
   } = map;
   const { isWall, isSolid } = stealth;
   const MIN_ROUTE = 26;
@@ -37,7 +37,8 @@
   const INVESTIGATION_DOOR_CHANCE = 0.7;
   const INVESTIGATION_PEEK_TIME = 0.75;
   const EPSILON = 1e-9;
-  const ITEM_IDS = Object.keys(items).filter(id => id !== 'phone');
+  const ITEM_IDS = Object.keys(items).filter(id => id !== 'phone' && id !== 'key');
+  const KEY_COUNT = 3;
   const PHONE_SPAWN_CHANCE = 0.14;
   const PHONE_BATTERY_LINE = '앗... 방전됐다';
   const ITEM_REACH = { range: 1.25, halfAngle: Math.PI, blocked: isSolid };
@@ -305,14 +306,46 @@
     }) ?? landing;
   }
 
-  function enterFloor(game, number, arrivingFromPassage = false) {
-    let floor = game.floors.get(number);
-    if (!floor) {
-      const dormSeed = game.area === 'girls' ? 0x8db3d2d5 : 0x4d9e6289;
-      const floorSeed = game.seed ^ dormSeed ^ Math.imul(number, 0x9e3779b1);
-      floor = createFloor(number, floorSeed, undefined, game.area);
+  function placeKey(floor, room, random) {
+    const { tiles, width } = floor;
+    const occupied = furnitureTiles(floor);
+    for (const item of floor.pickups) occupied.add(tileAt(item.x, item.y, width));
+    occupied.add(room.hidingTile);
+    const candidates = roomItemTiles(floor, room, occupied);
+    const entrances = room.entrance.inside.map((tile, index) => {
+      const inside = tileCenter(tile, width);
+      const hall = tileCenter(room.entrance.hall[index], width);
+      return { ...inside, angle: Math.atan2(inside.y - hall.y, inside.x - hall.x) };
+    });
+    const visibleFromEntrance = halfAngle => {
+      const sight = { range: PLAYER_LIGHT.range, halfAngle, blocked: isSolid };
+      return candidates.filter(tile => {
+        const point = tileCenter(tile, width);
+        return entrances.some(entrance => seesTarget(tiles, entrance, point, sight, width));
+      });
+    };
+    const ahead = visibleFromEntrance(PLAYER_LIGHT.halfAngle);
+    const visible = ahead.length ? ahead : visibleFromEntrance(Math.PI / 2);
+    floor.pickups.push({ id: 'key', ...tileCenter(choose(visible.length ? visible : candidates, random), width) });
+  }
+
+  function generateDorm(game) {
+    const dormSeed = game.area === 'girls' ? 0x8db3d2d5 : 0x4d9e6289;
+    const seed = game.seed ^ dormSeed;
+    const rooms = [];
+    for (let number = 1; number <= 5; number += 1) {
+      const floor = createFloor(number, seed ^ Math.imul(number, 0x9e3779b1), undefined, game.area);
       game.floors.set(number, floor);
+      rooms.push(...floor.rooms.map(room => ({ floor, room })));
     }
+
+    const random = randomSource(seed ^ 0x6110f377);
+    const selected = shuffle(rooms, random).slice(0, KEY_COUNT - game.keysCollected);
+    for (const { floor, room } of selected) placeKey(floor, room, random);
+  }
+
+  function enterFloor(game, number, arrivingFromPassage = false) {
+    const floor = game.floors.get(number);
     placeSecretDoor(game, floor);
     const { width, spawnTile, goalTile, upTile } = floor;
     let arrival = arrivingFromPassage ? floor.transferTile : spawnTile;
@@ -355,6 +388,8 @@
       keypadOpen: false,
       study: null,
       phase: 'playing',
+      everDetected: false,
+      keysCollected: 0,
       time: 0,
       events: [],
       dev: { immune: false, fullLight: false, unlimitedStamina: false, disableThreats: false, overlay: false },
@@ -369,6 +404,7 @@
       useHintUntil: 0,
       floor: null,
     };
+    generateDorm(game);
     enterFloor(game, 5);
     return game;
   }
@@ -519,13 +555,18 @@
   function pickupItem(game, item) {
     const { player, floor, inventory } = game;
     const { id, x, y } = item;
+    const index = floor.pickups.indexOf(item);
+    if (id === 'key') {
+      game.keysCollected += 1;
+      floor.pickups.splice(index, 1);
+      return;
+    }
     const { type } = items[id];
     const before = maxStamina(game);
     const previous = inventory[type];
     inventory[type] = { id, floorNumber: floor.number, pickedUpAt: game.time };
     if (id === 'phone') inventory[type].foundFloor = item.foundFloor ?? floor.number;
     player.stamina *= maxStamina(game) / before;
-    const index = floor.pickups.indexOf(item);
     if (previous) {
       floor.pickups[index] = { id: previous.id, x, y };
       if (previous.id === 'phone') floor.pickups[index].foundFloor = previous.foundFloor;
@@ -797,6 +838,7 @@
 
     if (game.secretRandom() < 0.8) {
       game.area = 'girls';
+      generateDorm(game);
       enterFloor(game, number, true);
     } else {
       game.area = 'study';
@@ -1104,6 +1146,7 @@
     updateWitnessedDoor(floor, guard, player, directSight);
     if (visible) {
       if (!isAlerted(guard)) guard.pathTarget = -1;
+      game.everDetected = true;
       guard.mode = 'chase';
       guard.investigation = null;
       guard.exitDoor = null;
@@ -1129,6 +1172,11 @@
       }
     }
     turnGuard(guard, dt);
+  }
+
+  function exitNeedsKey(game) {
+    return game.floor.number === 1 && (game.area === 'boys' || game.area === 'girls') &&
+      game.everDetected && game.keysCollected === 0;
   }
 
   function step(game, input, dt) {
@@ -1166,7 +1214,7 @@
       return;
     }
     const goingUp = tile === floor.upTile;
-    if (goingUp || floor.goalTiles.includes(tile)) {
+    if (goingUp || (floor.goalTiles.includes(tile) && !exitNeedsKey(game))) {
       if (!goingUp && game.inventory.passive?.id === 'aiGlasses') {
         game.inventory.passive = null;
         showItemEffect(game, 'aiGlasses', { key: 'spent' });
@@ -1206,7 +1254,7 @@
   const core = {
     WIDTH, HEIGHT, PLAYER_RADIUS, GUARD_RADIUS, MAX_STAMINA, PLAYER_LIGHT, SHOT_DURATION, CAMERA_SCAN,
     createFloor, createGame, jumpToFloor, step, guardLight, playerLight, maxStamina, nearbyItem, hasItemRoute, itemRoute, heldItem,
-    nearbyDoor, roomHallView, isAlerted,
+    nearbyDoor, roomHallView, isAlerted, exitNeedsKey,
     nearbySecret, revealPhoneLine, openSecretPassage, isStudyDesk,
     cameraAngle, cameraSeesPlayer, cameraSweepTiles,
     isWall, isSolid, tileAt, tileCenter, walkableTiles, castRay, seesTarget,
