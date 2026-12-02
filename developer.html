@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>기숙사 탈출하기 | 개발자 실행</title>
+    <link rel="stylesheet" href="src/style.css">
+    <style>
+      .seed-form {
+        display: grid;
+        gap: 10px;
+        width: min(100%, 19rem);
+        font-size: 20px;
+      }
+
+      .seed-form input {
+        width: 100%;
+        min-height: 50px;
+        padding: 0 14px;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        background: #131b19;
+        color: var(--paper);
+        font: inherit;
+      }
+
+      .seed-form input:focus-visible {
+        outline: 2px solid var(--gold);
+        outline-offset: 3px;
+      }
+
+      .seed-form small { color: var(--muted); }
+      .seed-form button { margin-top: 8px; }
+      .seed-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+      .seed-actions button { flex: 1; padding-inline: 12px; }
+      .seed-actions button[type="button"] {
+        border-color: var(--line);
+        background: var(--panel);
+        color: var(--paper);
+      }
+      .seed-actions button[type="button"]:hover { border-color: var(--paper); }
+    </style>
+  </head>
+  <body>
+    <main class="screen" data-screen="start">
+      <div class="screen-content">
+        <div class="screen-mark" aria-hidden="true"></div>
+        <h1>개발자 실행</h1>
+        <p>시드를 고르면 같은 기숙사 맵을 다시 열 수 있습니다. 게임 중 <kbd>F2</kbd>로 개발 도구를 엽니다.</p>
+        <form class="seed-form" action="index.html" method="get">
+          <input type="hidden" name="dev" value="1">
+          <label for="seed">시드</label>
+          <input id="seed" name="seed" type="number" inputmode="numeric"
+                 min="0" max="4294967295" step="1" aria-describedby="seed-range" required>
+          <small id="seed-range">0부터 4294967295까지의 정수</small>
+          <div class="seed-actions">
+            <button type="button" id="random-seed">랜덤 시드</button>
+            <button type="submit">이 시드로 열기</button>
+          </div>
+        </form>
+      </div>
+    </main>
+    <script>
+      const form = document.querySelector('.seed-form');
+      const seedInput = document.getElementById('seed');
+      document.getElementById('random-seed').addEventListener('click', () => {
+        const value = crypto.getRandomValues(new Uint32Array(1))[0];
+        seedInput.value = value === seedInput.valueAsNumber ? (value + 1) >>> 0 : value;
+        seedInput.focus();
+        seedInput.select();
+      });
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        window.location.assign(`index.html?dev=1&seed=${seedInput.valueAsNumber}`);
+      });
+    </script>
+  </body>
+</html>

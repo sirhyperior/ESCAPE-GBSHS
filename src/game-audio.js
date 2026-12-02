@@ -4,15 +4,33 @@
   const MASTER_GAIN = 0.72;
   const AudioContext = root.AudioContext || root.webkitAudioContext;
 
+  function loadSample(path) {
+    const sample = new Audio(path);
+    sample.preload = 'auto';
+    return sample;
+  }
+
   function create() {
-    const scare = new Audio('full-golden-freddy-scream.mp3');
-    scare.preload = 'auto';
+    const scare = loadSample('assets/legacy/full-golden-freddy-scream.mp3');
+    const escape = loadSample('assets/audio/escape-fanfare.wav');
+    const impact = loadSample('assets/audio/metal-hit.ogg');
+    const latch = loadSample('assets/audio/metal-latch.ogg');
+    const doorOpen = loadSample('assets/audio/door-open.mp3');
+    const doorClose = loadSample('assets/audio/door-close.wav');
+    const steps = {
+      concrete: [loadSample('assets/audio/step-concrete-1.ogg'), loadSample('assets/audio/step-concrete-2.ogg')],
+      wood: [loadSample('assets/audio/step-wood-1.ogg'), loadSample('assets/audio/step-wood-2.ogg')],
+    };
+    const samples = [scare, escape, impact, latch, doorOpen, doorClose, ...steps.concrete, ...steps.wood];
     scare.volume = MASTER_GAIN;
     let context;
     let output;
     let noise;
+    let roomTone;
+    let atmosphere = false;
     let enabled = true;
     let stride = 0.25;
+    let stepSide = 0;
     let breath = 0.45;
     let pulse = 1;
 
@@ -25,10 +43,26 @@
           output.gain.value = MASTER_GAIN;
           output.connect(context.destination);
           noise = context.createBuffer(1, context.sampleRate * 2, context.sampleRate);
-          const samples = noise.getChannelData(0);
-          for (let index = 0; index < samples.length; index += 1) {
-            samples[index] = Math.random() * 2 - 1;
+          const noiseData = noise.getChannelData(0);
+          for (let index = 0; index < noiseData.length; index += 1) {
+            noiseData[index] = Math.random() * 2 - 1;
           }
+          const hum = context.createOscillator();
+          const filter = context.createBiquadFilter();
+          const air = context.createBufferSource();
+          roomTone = context.createGain();
+          roomTone.gain.value = atmosphere ? 0.042 : 0;
+          hum.frequency.value = 60;
+          hum.type = 'triangle';
+          air.buffer = noise;
+          air.loop = true;
+          filter.type = 'lowpass';
+          filter.frequency.value = 190;
+          air.connect(filter).connect(roomTone);
+          hum.connect(roomTone);
+          roomTone.connect(output);
+          hum.start();
+          air.start();
         }
         if (context.state !== 'running') await context.resume();
         return enabled && context.state === 'running';
@@ -39,7 +73,7 @@
 
     function setEnabled(value) {
       enabled = Boolean(value);
-      if (!enabled) stopScare();
+      if (!enabled) samples.forEach(stopSample);
       stride = 0.25;
       breath = 0.45;
       pulse = 1;
@@ -52,8 +86,30 @@
     }
 
     function stopScare() {
-      scare.pause();
-      scare.currentTime = 0;
+      stopSample(scare);
+    }
+
+    function stopEscape() {
+      stopSample(escape);
+    }
+
+    function stopSample(sample) {
+      sample.pause();
+      sample.currentTime = 0;
+    }
+
+    function playSample(sample, volume, rate = 1) {
+      if (!enabled || sample.readyState < 2) return false;
+      sample.currentTime = 0;
+      sample.volume = volume * MASTER_GAIN;
+      sample.playbackRate = rate;
+      void sample.play().catch(() => {});
+      return true;
+    }
+
+    function setAtmosphere(playing) {
+      atmosphere = playing;
+      if (roomTone) roomTone.gain.setTargetAtTime(playing ? 0.042 : 0, context.currentTime, 0.14);
     }
 
     function ready() {
@@ -95,10 +151,14 @@
       oscillator.stop(at + duration);
     }
 
-    function footstep(now, sprinting) {
+    function footstep(sprinting, onWood) {
+      const surface = onWood ? steps.wood : steps.concrete;
+      stepSide = (stepSide + 1) % surface.length;
+      if (playSample(surface[stepSide], sprinting ? 0.86 : 0.49, 0.95 + Math.random() * 0.10) || !ready()) return;
+      const now = context.currentTime + 0.006;
       const pitch = 91 + Math.random() * 15;
-      tone(now, 0.092, sprinting ? 0.12 : 0.075, pitch, 49);
-      noiseVoice(now + 0.018, 0.102, 0.009, sprinting ? 0.16 : 0.11, 1090, 600);
+      tone(now, 0.092, sprinting ? 0.17 : 0.11, pitch, 49);
+      noiseVoice(now + 0.018, 0.102, 0.009, sprinting ? 0.22 : 0.16, 1090, 600);
     }
 
     function breathing(now, strained) {
@@ -113,18 +173,18 @@
       tone(now + 0.118, 0.135, 0.16, 69, 42);
     }
 
-    function update({ speed, sprinting, exhausted, alerted }, dt) {
+    function update({ speed, sprinting, onWood, exhausted, alerted }, dt) {
       if (!ready() || !Number.isFinite(dt) || dt <= 0) return;
       const elapsed = Math.min(dt, 0.1);
       const now = context.currentTime + 0.006;
       const moving = speed > 0.15;
       const strained = sprinting || exhausted;
 
-      if (moving) {
-        stride += Math.min(speed, 8) * elapsed / (sprinting ? 1.12 : 0.93);
+      if (moving && !sprinting) {
+        stride += Math.min(speed, 8) * elapsed / 0.93;
         if (stride >= 1) {
           stride %= 1;
-          footstep(now, sprinting);
+          footstep(false, onWood);
         }
       } else {
         stride = 0.25;
@@ -148,6 +208,10 @@
     }
 
     function play(event) {
+      if (event === 'escaped') {
+        playSample(escape, 0.94);
+        return;
+      }
       if (event === 'scared') {
         if (enabled) {
           scare.currentTime = 0;
@@ -158,24 +222,33 @@
       if (!ready()) return;
       const now = context.currentTime + 0.006;
       if (event === 'floor') {
-        tone(now, 0.35, 0.082, 130, 57);
-        noiseVoice(now, 0.34, 0.03, 0.074, 760, 390);
+        playSample(latch, 0.45, 0.85);
+        tone(now, 0.3, 0.041, 121, 54);
       } else if (event === 'caught') {
-        tone(now, 0.34, 0.18, 194, 58, 'sawtooth');
-        noiseVoice(now, 0.39, 0.018, 0.14, 1350, 460);
-      } else if (event === 'escaped') {
-        tone(now, 0.38, 0.09, 131, 162, 'sine');
-        tone(now + 0.095, 0.46, 0.085, 196, 231, 'sine');
+        playSample(impact, 0.46, 0.82);
+        heartbeat(now);
       }
+    }
+
+    function playWorldEvent(event, listener) {
+      if (!enabled) return;
+      if (event.type === 'sprint') {
+        footstep(true, event.onWood);
+        return;
+      }
+      const opening = event.type === 'door-open';
+      const distance = Math.hypot(listener.x - event.x, listener.y - event.y);
+      const volume = (opening ? 0.78 : 0.53) * Math.max(0, 1 - distance / 10);
+      if (volume > 0.03) playSample(opening ? doorOpen : doorClose, volume);
     }
 
     function playDialogue(character) {
       if (!ready()) return;
-      const pitch = 294 + (character.codePointAt(0) % 5) * 22;
-      tone(context.currentTime + 0.006, 0.036, 0.025, pitch, pitch * 0.9, 'square');
+      const pitch = 510 + (character.codePointAt(0) % 5) * 100;
+      noiseVoice(context.currentTime + 0.006, 0.033, 0.004, 0.037, pitch, pitch * 0.62);
     }
 
-    return { unlock, setEnabled, update, play, playDialogue, stopScare };
+    return { unlock, setEnabled, setAtmosphere, update, play, playWorldEvent, playDialogue, stopScare, stopEscape };
   }
 
   root.DormAudio = { create };

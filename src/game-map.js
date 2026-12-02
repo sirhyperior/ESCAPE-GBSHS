@@ -137,9 +137,8 @@
     }
   }
 
-  function carveCorridor(tiles, points, width, mapWidth) {
-    const before = Math.floor((width - 1) / 2);
-    const route = [];
+  function corridorSteps(points) {
+    const steps = [];
     for (let index = 1; index < points.length; index += 1) {
       const [startX, startY] = points[index - 1];
       const [endX, endY] = points[index];
@@ -149,11 +148,111 @@
       for (let distance = index === 1 ? 0 : 1; distance <= length; distance += 1) {
         const x = startX + stepX * distance;
         const y = startY + stepY * distance;
-        route.push(tileAt(x, y, mapWidth));
-        for (let row = y - before; row < y - before + width; row += 1) {
-          for (let column = x - before; column < x - before + width; column += 1) {
-            tiles[tileAt(column, row, mapWidth)] = 0;
-          }
+        steps.push([x, y]);
+      }
+    }
+    return steps;
+  }
+
+  function horizontalRuns(points) {
+    const runs = [];
+    for (let index = 1; index < points.length; index += 1) {
+      const [left, y] = points[index - 1];
+      const [right, endY] = points[index];
+      if (y === endY) runs.push({ left, right, y });
+    }
+    return runs;
+  }
+
+  function irregularCorridors(kind, random, width, height, depth, dense) {
+    const left = 4;
+    const right = width - 5;
+    const side = choose([-1, 1], random);
+    const midY = Math.floor(height / 2);
+    const main = [[left, midY + choose([-3, -1, 1, 3], random)]];
+    const bends = kind === 'straight' ? choose([1, 2], random) : choose([2, 3], random);
+    for (let index = 1; index <= bends; index += 1) {
+      const x = left + Math.round((right - left) * index / (bends + 1)) + choose([-2, 0, 2], random);
+      const [, y] = main.at(-1);
+      const nextY = choose([-5, -3, 0, 3, 5].map(offset => midY + offset)
+        .filter(candidate => Math.abs(candidate - y) >= 3), random);
+      main.push([x, y], [x, nextY]);
+    }
+    main.push([right, main.at(-1)[1]]);
+
+    const outer = side < 0 ? 4 : height - 5;
+    const westY = outer - side * choose([0, 1, 2], random);
+    const eastY = outer - side * choose([0, 1, 2], random);
+    const split = Math.floor(width / 2) + choose([-4, 0, 4], random);
+    const bypass = [main[0], [left, westY]];
+    if (westY !== eastY) bypass.push([split, westY], [split, eastY]);
+    bypass.push([right, eastY], main.at(-1));
+
+    const plan = [main, bypass];
+    const trunkRuns = horizontalRuns(main);
+    const bypassRuns = horizontalRuns(bypass);
+    const links = [];
+    for (const from of trunkRuns) {
+      for (const to of bypassRuns) {
+        if (Math.abs(from.y - to.y) < 6) continue;
+        for (let x = Math.max(left + 5, from.left + 2, to.left + 2); x <= Math.min(right - 5, from.right - 2, to.right - 2); x += 1) {
+          const offset = choose([0, 0, -3, 3], random);
+          const end = x + offset >= to.left + 2 && x + offset <= to.right - 2 ? x + offset : x;
+          const center = Math.round((from.y + to.y) / 2);
+          const path = end === x ? [[x, from.y], [x, to.y]] :
+            [[x, from.y], [x, center], [end, center], [end, to.y]];
+          links.push({ left: Math.min(x, end), right: Math.max(x, end), path });
+        }
+      }
+    }
+    const linkCount = 1 + Math.floor(depth / 2) + (dense ? 1 : 0) + choose([0, 1, 1, 2], random);
+    const placed = [];
+    for (const link of shuffle(links, random)) {
+      if (placed.some(other => link.left < other.right + 5 && link.right > other.left - 5)) continue;
+      placed.push(link);
+      plan.push(link.path);
+      if (placed.length === linkCount) break;
+    }
+
+    const wingCount = 1 + Math.floor((depth + 1) / 2) + (dense ? 1 : 0) + choose([0, 1, 2], random);
+    const wings = [];
+    for (const { left: start, right: end, y } of trunkRuns) {
+      for (let x = Math.max(start + 3, left + 6); x <= Math.min(end - 3, right - 6); x += 1) {
+        const farY = y - side * choose([5, 6, 8], random);
+        if (farY < 4 || farY > height - 5) continue;
+        const turn = choose([-1, 0, 1], random);
+        const farX = x + turn * 4;
+        if (farX < left || farX > right) continue;
+        const path = [[x, y], [x, farY]];
+        if (turn) {
+          path.push([farX, farY]);
+          if (farX >= start + 2 && farX <= end - 2 && random() < 0.4) path.push([farX, y]);
+        }
+        wings.push(path);
+      }
+    }
+    const occupied = new Set(plan.flatMap(corridorSteps).map(([x, y]) => tileAt(x, y, width)));
+    let addedWings = 0;
+    for (const wing of shuffle(wings, random)) {
+      const steps = corridorSteps(wing);
+      const rejoinsTrunk = wing.at(-1)[1] === wing[0][1];
+      const body = steps.slice(1, rejoinsTrunk ? -1 : undefined);
+      if (body.some(([x, y]) => occupied.has(tileAt(x, y, width)))) continue;
+      for (const [x, y] of body) occupied.add(tileAt(x, y, width));
+      plan.push(wing);
+      if (++addedWings === wingCount) break;
+    }
+    return plan;
+  }
+
+  function carveCorridor(tiles, points, width, mapWidth) {
+    const before = Math.floor((width - 1) / 2);
+    const route = [];
+    for (const [x, y] of corridorSteps(points)) {
+      route.push(tileAt(x, y, mapWidth));
+      for (let row = y - before; row < y - before + width; row += 1) {
+        for (let column = x - before; column < x - before + width; column += 1) {
+          tiles[tileAt(column, row, mapWidth)] = 0;
         }
       }
     }
@@ -296,7 +395,7 @@
     return objects;
   }
 
-  function createLayout(random, kind = choose(LAYOUTS, random), depth = 0, dense = false) {
+  function createLayout(random, kind = choose(LAYOUTS, random), depth = 0, dense = false, fallback = false) {
     const extra = Math.max(0, depth - 1);
     const growth = depth + extra + (dense ? 4 : 0);
     const width = WIDTH + 4 * growth;
@@ -306,14 +405,15 @@
     const doorways = new Uint8Array(tiles.length);
     const reflectX = random() < 0.5;
     const reflectY = random() < 0.5;
-    const plan = corridorPlan(kind, random, width, height);
-    addCrossPassages(plan, extra + (dense ? 2 : 0), random);
+    const plan = fallback ? corridorPlan(kind, random, width, height) :
+      irregularCorridors(kind, random, width, height, depth, dense);
+    if (fallback) addCrossPassages(plan, extra + (dense ? 2 : 0), random);
     const centerlines = plan.map(points => points.map(([x, y]) => [
       reflectX ? width - 1 - x : x,
       reflectY ? height - 1 - y : y,
     ]));
     const routes = centerlines.map((points, index) => carveCorridor(tiles, points, index === 0 ? 3 : 2, width));
-    const layout = { kind, width, height, tiles, roomsByTile, doorways, routes };
+    const layout = { kind, width, height, tiles, roomsByTile, doorways, routes, fallback };
     const rooms = createRooms(layout, depth, random, dense);
     const sorted = rooms.slice().sort((a, b) => a.top - b.top || a.left - b.left);
     sorted.forEach((room, index) => { room.number = index + 1; });

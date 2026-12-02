@@ -20,7 +20,7 @@
     function render() {
       revealed.textContent = characters.slice(0, visibleCount).join('');
       remaining.textContent = characters.slice(visibleCount).join('');
-      action.textContent = visibleCount < characters.length ? '건너뛰기' : '계속';
+      action.textContent = visibleCount < characters.length ? '전체 보기' : '계속';
     }
 
     function showLine() {

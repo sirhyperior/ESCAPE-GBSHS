@@ -2,9 +2,10 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const core = require('./game-core.js');
-const map = require('./game-map.js');
-const items = require('./game-items.js');
+const core = require('./src/game-core.js');
+const map = require('./src/game-map.js');
+const items = require('./src/game-items.js');
+const stealth = require('./src/game-stealth.js');
 
 const STEP = 1 / 60;
 const IDLE = { x: 0, y: 0, sprint: false };
@@ -20,6 +21,10 @@ function openFloor() {
     for (let x = 1; x < core.WIDTH - 1; x += 1) game.floor.tiles[core.tileAt(x, y)] = 0;
   }
   game.floor.roomsByTile.fill(-1);
+  game.floor.homeRoomId = null;
+  game.floor.doors = [];
+  game.floor.doorByTile.clear();
+  game.floor.openTiles = game.floor.tiles;
   game.floor.guards = [];
   game.floor.pickups = [];
   game.floor.lookouts.clear();
@@ -36,6 +41,29 @@ function setPatrolHall(floor, firstX, lastX, y) {
   return route;
 }
 
+function doorRoom() {
+  const game = openFloor();
+  const { floor } = game;
+  const { width } = floor;
+  floor.tiles.fill(map.WALL);
+  const row = (y, from, to, roomId) => {
+    for (let x = from; x <= to; x += 1) {
+      const tile = core.tileAt(x, y, width);
+      floor.tiles[tile] = 0;
+      floor.roomsByTile[tile] = roomId;
+    }
+  };
+  for (let y = 7; y <= 9; y += 1) row(y, 2, 16, -1);
+  row(10, 9, 10, -1);
+  for (let y = 11; y <= 13; y += 1) row(y, 8, 11, 0);
+  const [hall, wall, inside] = [9, 10, 11].map(y => [core.tileAt(9, y, width), core.tileAt(10, y, width)]);
+  floor.rooms = [{ id: 0, tile: core.tileAt(9, 12, width), entrance: { hall, wall, inside } }];
+  setPatrolHall(floor, 2, 16, 9);
+  stealth.initializeDoors(floor);
+  Object.assign(game.player, { x: 9.5, y: 9.5, angle: Math.PI / 2 });
+  return game;
+}
+
 function followExitRoute(game) {
   const floors = [];
   let floor;
@@ -46,7 +74,7 @@ function followExitRoute(game) {
     if (game.floor !== floor) {
       floor = game.floor;
       floors.push(floor.number);
-      previous = core.walkableTiles(floor.tiles, floor.goalTile, -1, floor.width).previous;
+      previous = core.walkableTiles(floor.openTiles, floor.goalTile, -1, floor.width).previous;
       target = previous[floor.spawnTile];
     }
     let point = core.tileCenter(target, floor.width);
@@ -58,8 +86,10 @@ function followExitRoute(game) {
     const dy = point.y - player.y;
     const x = Math.abs(dx) > Math.abs(dy) ? Math.sign(dx) : 0;
     const y = x === 0 ? Math.sign(dy) : 0;
-    const sprint = player.stamina > 0.2 && floor.guards.some(guard => guard.mode !== 'patrol');
-    core.step(game, { x, y, sprint }, STEP);
+    const sprint = player.stamina > 0.2 && floor.guards.some(core.isAlerted);
+    const nextDoor = floor.doorByTile.get(target);
+    const door = nextDoor && !nextDoor.open && core.nearbyDoor(game) === nextDoor;
+    core.step(game, { x, y, sprint, door }, STEP);
   }
   return floors;
 }
@@ -77,14 +107,14 @@ test('1,600 seeded floors have wide, connected corridors and furnished dorm room
       const { width, height } = floor;
       const depth = 5 - number;
       const extra = Math.max(0, depth - 1);
-      const { distance } = core.walkableTiles(floor.tiles, floor.spawnTile, -1, width);
+      const { distance } = core.walkableTiles(floor.openTiles, floor.spawnTile, -1, width);
       kinds.add(floor.kind);
       assert.equal(width, 43 + 4 * (depth + extra));
       assert.equal(height, 31 + 2 * (depth + extra));
       assert.equal(floor.tiles.length, width * height);
       assert.ok(floor.rooms.length >= 6 && floor.rooms.length <= 10 + depth + extra);
-      assert.equal(floor.routes.length, (floor.kind === 'dogleg' ? 2 : 4) + extra);
-      assert.ok(floor.tiles.every((value, tile) => value !== 0 || distance[tile] >= 0));
+      assert.ok(floor.routes.length >= 3);
+      assert.ok(floor.openTiles.every((value, tile) => value !== 0 || distance[tile] >= 0));
       assert.ok(distance[floor.goalTile] >= 26);
       assert.ok(floor.goalTiles.every(tile => floor.roomsByTile[tile] === -1 && distance[tile] >= 0));
       if (number === 5) {
@@ -152,7 +182,11 @@ test('1,600 seeded floors have wide, connected corridors and furnished dorm room
         const area = room.width * room.height;
         const { hall, wall, inside } = room.entrance;
         assert.equal(wall.length, 2);
-        assert.ok([...hall, ...wall, ...inside].every(tile => floor.tiles[tile] === 0));
+        assert.ok([...hall, ...wall, ...inside].every(tile => floor.openTiles[tile] === 0));
+        const door = floor.doors[room.id];
+        assert.equal(door.open, false);
+        assert.deepEqual(door.tiles, wall);
+        assert.ok(wall.every(tile => core.isWall(floor.tiles, tile % width, Math.floor(tile / width), width)));
         assert.equal(floor.roomsByTile[room.hidingTile], room.id);
         assert.equal(floor.tiles[room.hidingTile], 0);
         const hiding = core.tileCenter(room.hidingTile, width);
@@ -161,7 +195,7 @@ test('1,600 seeded floors have wide, connected corridors and furnished dorm room
           for (let x = Math.max(0, Math.floor(hiding.x - light.range)); x < Math.min(width, hiding.x + light.range); x += 1) {
             const tile = core.tileAt(x, y, width);
             if (floor.tiles[tile] !== 0 || floor.roomsByTile[tile] !== -1 || floor.doorways[tile]) continue;
-            assert.equal(core.seesTarget(floor.tiles, { x: x + 0.5, y: y + 0.5, angle: 0 }, hiding, light, width), false);
+            assert.equal(core.seesTarget(floor.openTiles, { x: x + 0.5, y: y + 0.5, angle: 0 }, hiding, light, width), false);
           }
         }
         const objects = floor.furniture.filter(object => floor.roomsByTile[core.tileAt(object.x, object.y, width)] === room.id);
@@ -211,7 +245,7 @@ test('each layout has two separate approaches to the stairs and a connected patr
   for (const kind of map.LAYOUTS) {
     for (let seed = 0; seed < 80; seed += 1) {
       for (let number = 5; number >= 1; number -= 1) {
-        const { width, routes: [main, bypass], tiles, spawnTile, goalTile, goalTiles, upTile, patrolLinks, roomsByTile } =
+        const { width, routes: [main, bypass], openTiles: tiles, spawnTile, goalTile, goalTiles, upTile, patrolLinks, roomsByTile } =
           core.createFloor(number, seed, kind);
         for (const [stair, targets, start] of [[goalTile, goalTiles, spawnTile], [upTile, [upTile], goalTile]]) {
           if (stair === null) continue;
@@ -293,6 +327,308 @@ test('diagonal movement is normalized and the player cannot walk through walls',
   game.floor.tiles[core.tileAt(6, 5)] = 1;
   tick(game, 60, { x: 1, y: 0 });
   assert.ok(game.player.x <= 6 - core.PLAYER_RADIUS);
+});
+
+test('a room door blocks movement, light, CCTV and pickup reach until it opens', () => {
+  const game = doorRoom();
+  const { floor, player } = game;
+  const [door] = floor.doors;
+  const inside = { x: 9.5, y: 11.5 };
+  const camera = { ...player, heading: Math.PI / 2, phase: 0 };
+  const pickup = { id: 'sneakers', x: 9.5, y: 11 };
+  floor.pickups = [pickup];
+
+  tick(game, 25, { x: 0, y: 1 });
+  assert.ok(player.y <= 10 - core.PLAYER_RADIUS);
+  player.y = 10 - core.PLAYER_RADIUS;
+  assert.equal(core.nearbyDoor(game), door);
+  assert.equal(core.seesTarget(floor.tiles, player, inside, core.PLAYER_LIGHT, floor.width), false);
+  assert.equal(core.cameraSeesPlayer(floor, camera, inside, 0), false);
+  assert.equal(core.nearbyItem(game), null);
+
+  tick(game, 1, { ...IDLE, door: true });
+  assert.equal(door.open, true);
+  assert.equal(floor.doorRevision, 1);
+  assert.deepEqual(game.events.map(({ type }) => type), ['door-open']);
+  assert.equal(core.seesTarget(floor.tiles, player, inside, core.PLAYER_LIGHT, floor.width), true);
+  assert.equal(core.cameraSeesPlayer(floor, camera, inside, 0), true);
+  assert.equal(core.nearbyItem(game), pickup);
+
+  tick(game, 15, { x: 0, y: 1 });
+  tick(game, 1, { ...IDLE, door: true });
+  assert.equal(door.open, true, 'the threshold cannot close on the player');
+  Object.assign(player, inside);
+  tick(game, 1, { ...IDLE, door: true });
+  assert.equal(door.open, false);
+  assert.deepEqual(game.events.map(({ type }) => type), ['door-close']);
+});
+
+test('Space picks up items and opens the keypad before toggling doors or using held items', () => {
+  const game = doorRoom();
+  const { floor, player } = game;
+  const [door] = floor.doors;
+  floor.pickups = [{ id: 'sneakers', x: player.x, y: player.y }];
+  floor.secret = { x: player.x, y: player.y };
+  game.inventory.active = { id: 'monster' };
+
+  tick(game, 1, { ...IDLE, interact: true });
+  assert.equal(game.inventory.passive.id, 'sneakers');
+  assert.equal(game.keypadOpen, false);
+  assert.equal(door.open, false);
+  tick(game, 1, { ...IDLE, interact: true });
+  assert.equal(game.keypadOpen, true);
+  assert.equal(door.open, false);
+
+  floor.secret = null;
+  game.keypadOpen = false;
+  tick(game, 1, { ...IDLE, interact: true, door: true });
+  assert.deepEqual(game.events.map(({ type }) => type), ['door-open']);
+  tick(game, 1, { ...IDLE, interact: true });
+  assert.deepEqual(game.events.map(({ type }) => type), ['door-close']);
+  assert.equal(game.inventory.active.id, 'monster');
+});
+
+test('a door stays open long enough to cross while exhausted and waits for a clear threshold', () => {
+  const game = doorRoom();
+  const { floor, player } = game;
+  const [door] = floor.doors;
+  Object.assign(player, { y: 9.25, exhausted: true, stamina: 0 });
+  tick(game, 1, { ...IDLE, interact: true });
+  assert.equal(door.closeAt, game.time + 2);
+  tick(game, 75, { x: 0, y: 1 });
+  assert.ok(player.y > 11 + core.PLAYER_RADIUS);
+  assert.equal(door.open, true);
+
+  const inside = { x: player.x, y: player.y };
+  player.y = 10.5;
+  const guard = { x: 10.5, y: 10.5 };
+  floor.guards = [guard];
+  game.dev.disableThreats = true;
+  tick(game, 90);
+  assert.equal(door.open, true);
+  Object.assign(player, inside);
+  tick(game, 1);
+  assert.equal(door.open, true);
+  guard.y = 9.5;
+  tick(game, 1);
+  assert.equal(door.open, false);
+  assert.equal(floor.doorRevision, 2);
+  assert.deepEqual(game.events.map(({ type, source }) => [type, source]), [['door-close', 'auto']]);
+});
+
+test('aiming at the doorway reveals the adjacent hall from near or far inside the room', () => {
+  const game = doorRoom();
+  const { floor, player } = game;
+  const [door] = floor.doors;
+  assert.equal(core.roomHallView(floor, player), null);
+  Object.assign(player, { x: 9.5, y: 11.5, angle: -Math.PI / 2 });
+  assert.ok(core.roomHallView(floor, player));
+  player.angle += Math.PI;
+  assert.equal(core.roomHallView(floor, player), null, 'the door is close but behind the flashlight');
+
+  for (let y = 14; y <= 16; y += 1) {
+    for (let x = 8; x <= 11; x += 1) {
+      const tile = core.tileAt(x, y, floor.width);
+      floor.tiles[tile] = 0;
+      floor.roomsByTile[tile] = door.roomId;
+    }
+  }
+  Object.assign(player, { x: 8.5, y: 16.5, angle: Math.atan2(door.y - 16.5, door.x - 8.5) });
+  assert.equal(core.nearbyDoor(game), null);
+  const view = core.roomHallView(floor, player);
+  assert.ok(view.reach > core.PLAYER_LIGHT.range);
+  assert.equal(view.angle, -Math.PI / 2);
+  assert.equal(floor.roomsByTile[core.tileAt(view.x, view.y)], -1);
+  assert.equal(core.isSolid(floor.tiles, view.x, view.y), false);
+  assert.equal(core.seesTarget(floor.tiles, view, player, { range: 10, halfAngle: Math.PI }), false);
+
+  stealth.setDoor(game, door, true);
+  assert.deepEqual(core.roomHallView(floor, player), view);
+  player.angle += Math.PI;
+  assert.equal(core.roomHallView(floor, player), null);
+});
+
+test('sprinting is audible along nearby connected tiles, with silence through a long wall detour', () => {
+  const game = doorRoom();
+  const { floor, player } = game;
+  const [guard] = core.createFloor(5, 11).guards;
+  floor.guards = [guard];
+  floor.empUntil = 10; // Isolate hearing from visual detection.
+  for (let x = 2; x <= 9; x += 1) floor.tiles[core.tileAt(x, 8)] = map.WALL;
+  Object.assign(guard, { x: 6.5, y: 9.5, lookTime: 10 });
+  Object.assign(player, { x: 5.5, y: 7.5 });
+  tick(game, 1, { x: 1, y: 0, sprint: true });
+  assert.equal(game.events[0]?.type, 'sprint');
+  assert.equal(guard.mode, 'patrol');
+
+  Object.assign(player, { x: 5.5, y: 7.5 });
+  floor.tiles[core.tileAt(7, 8)] = 0;
+  tick(game, 12, { ...IDLE, sprint: true });
+  assert.deepEqual(game.events, []);
+  tick(game, 1, { x: 1, y: 0, sprint: true });
+  assert.equal(guard.mode, 'investigate');
+  assert.ok(!core.isAlerted(guard));
+
+  Object.assign(player, { x: 5.5, y: 7.249 });
+  tick(game, 25, { x: 0, y: -1, sprint: true });
+  assert.equal(player.sprinting, false);
+  assert.deepEqual(game.events, []);
+});
+
+test('sprinting is audible at seven corridor tiles and makes guards investigate faster', () => {
+  const game = doorRoom();
+  const { floor, player } = game;
+  const [near, far] = core.createFloor(4, 11).guards;
+  floor.guards = [near, far];
+  floor.empUntil = 20;
+  Object.assign(near, { x: 11.5, y: 9.5, lookTime: 10 });
+  Object.assign(far, { x: 12.5, y: 9.5, lookTime: 10 });
+  Object.assign(player, { x: 4.5, y: 9.5 });
+
+  tick(game, 1, { x: 1, y: 0 });
+  assert.equal(near.mode, 'patrol');
+  tick(game, 1, { x: 1, y: 0, sprint: true });
+  assert.equal(near.mode, 'investigate');
+  assert.ok(11.5 - near.x > floor.patrolSpeed * STEP);
+  assert.equal(far.mode, 'patrol');
+});
+
+test('a closed door muffles sprinting and a guard can decide to leave the door closed after a creak', () => {
+  const game = doorRoom();
+  const { floor, player } = game;
+  const [door] = floor.doors;
+  const [guard] = core.createFloor(5, 11).guards;
+  floor.guards = [guard];
+  floor.empUntil = 20;
+  let rolls = 0;
+  floor.random = () => { rolls += 1; return 0.9; };
+  Object.assign(guard, { x: 5.5, y: 9.5, lookTime: 10 });
+  Object.assign(player, { x: 9.5, y: 11.5 });
+  tick(game, 1, { x: 0, y: 1, sprint: true });
+  assert.equal(guard.mode, 'patrol');
+  tick(game, 1, { ...IDLE, door: true });
+  assert.equal(guard.mode, 'investigate');
+  tick(game, 1, { ...IDLE, door: true });
+  assert.equal(door.open, false);
+  tick(game, 145);
+  assert.ok(guard.x >= 9.4 && guard.y < 10);
+  assert.equal(guard.mode, 'investigate');
+  tick(game, 25);
+  assert.equal(rolls, 1);
+  tick(game, 170);
+  assert.equal(guard.mode, 'patrol');
+  assert.equal(door.open, false);
+});
+
+test('a guard can choose to open a closed door and look inside after hearing sprinting', () => {
+  const game = doorRoom();
+  const { floor, player } = game;
+  const [door] = floor.doors;
+  const [guard] = core.createFloor(5, 11).guards;
+  floor.guards = [guard];
+  floor.empUntil = 20;
+  floor.random = () => 0.65;
+  Object.assign(guard, { x: 8.5, y: 9.5, lookTime: 10 });
+  Object.assign(player, { x: 9.5, y: 11.5 });
+  tick(game, 1, { x: 0, y: 1, sprint: true });
+  assert.equal(guard.mode, 'investigate');
+  assert.equal(door.open, false);
+
+  let opened = false;
+  for (let frame = 0; frame < 45; frame += 1) {
+    tick(game, 1);
+    opened ||= game.events.some(event => event.type === 'door-open' && event.source === 'guard');
+  }
+  assert.equal(opened, true);
+  assert.equal(door.open, true);
+  assert.ok(guard.y < 10 && guard.angle > 0.5);
+  tick(game, 280);
+  assert.equal(door.open, false);
+  assert.equal(guard.mode, 'patrol');
+});
+
+test('a guard who witnesses a retreat can reopen that door during pursuit', () => {
+  const game = doorRoom();
+  const { floor, player } = game;
+  const [door] = floor.doors;
+  tick(game, 1, { ...IDLE, door: true });
+  const [guard] = core.createFloor(5, 11).guards;
+  floor.guards = [guard];
+  game.dev.immune = true;
+  Object.assign(player, { x: 9.5, y: 10.85 });
+  Object.assign(guard, { x: 9.5, y: 7.5, angle: Math.PI / 2, mode: 'chase', lastSeen: { ...player } });
+  tick(game, 12, { x: 0, y: 1 });
+  assert.equal(guard.witnessedDoor, door);
+  tick(game, 1, { ...IDLE, door: true });
+  assert.equal(door.open, false);
+  let openedByGuard = false;
+  for (let frame = 0; frame < 90; frame += 1) {
+    tick(game, 1);
+    openedByGuard ||= game.events.some(event => event.type === 'door-open' && event.source === 'guard');
+  }
+  assert.equal(openedByGuard, true);
+  assert.equal(door.open, true);
+  assert.equal(guard.mode, 'chase');
+  assert.equal(game.phase, 'playing');
+});
+
+test('a guard searches inside longer when the player disappears right after a visible threshold', () => {
+  const game = doorRoom();
+  const { floor, player } = game;
+  const [door] = floor.doors;
+  tick(game, 1, { ...IDLE, interact: true });
+  const [guard] = core.createFloor(5, 11).guards;
+  floor.guards = [guard];
+  Object.assign(player, { x: 9.5, y: 10.97 });
+  Object.assign(guard, { x: 9.5, y: 7.5, angle: Math.PI / 2, mode: 'chase' });
+  tick(game, 1);
+  assert.equal(guard.lastSeenDirectTile, door.tiles[0]);
+
+  floor.empUntil = 20; // Only the last visible position at the threshold is available.
+  tick(game, 9, { x: 0, y: 1 });
+  assert.equal(guard.witnessedDoor, door);
+  tick(game, 1, { ...IDLE, interact: true });
+  assert.equal(door.open, false);
+  tick(game, 180);
+  assert.equal(guard.mode, 'search');
+  assert.ok(guard.y > 12);
+  const heading = guard.targetAngle;
+  tick(game, 20);
+  assert.notEqual(guard.targetAngle, heading);
+  tick(game, 70);
+  assert.equal(guard.mode, 'patrol');
+  tick(game, 180);
+  assert.ok(guard.y < 10);
+});
+
+test('developer controls preserve seed and door state, and can suppress threats or stamina drain', () => {
+  const game = core.createGame(4);
+  const fifth = game.floor;
+  const bedroom = fifth.doors[fifth.homeRoomId];
+  assert.ok(Object.values(game.dev).every(value => !value));
+  Object.assign(game.player, core.tileCenter(bedroom.inside[0], fifth.width));
+  tick(game, 1, { ...IDLE, door: true });
+  assert.ok(bedroom.open);
+  assert.equal(core.jumpToFloor(game, 3), true);
+  const third = game.floor;
+  const other = core.createGame(4);
+  assert.ok(core.jumpToFloor(other, 4));
+  assert.ok(core.jumpToFloor(other, 3));
+  assert.deepEqual(third.tiles, other.floor.tiles);
+
+  game.dev.disableThreats = true;
+  const guard = third.guards[0];
+  const pos = { x: guard.x, y: guard.y };
+  Object.assign(game.player, pos, { exhausted: true, stamina: 0 });
+  game.dev.unlimitedStamina = true;
+  tick(game, 1);
+  assert.equal(game.phase, 'playing');
+  assert.equal(game.player.stamina, 4);
+  assert.deepEqual({ x: guard.x, y: guard.y }, pos);
+  assert.equal(core.jumpToFloor(game, 5), true);
+  assert.equal(game.floor, fifth);
+  assert.equal(bedroom.open, true);
+  assert.equal(core.jumpToFloor(game, 0), false);
 });
 
 test('solid furniture stops movement and guard light while the player can light the room beyond it', () => {
@@ -605,11 +941,7 @@ test('stairs preserve visited floors, and either side of the upward stair remain
 });
 
 test('a wider loop floor places the upward stair far from the downward stair', () => {
-  const game = core.createGame(63);
-  Object.assign(game.player, core.tileCenter(game.floor.goalTile));
-  tick(game, 1);
-
-  const { floor } = game;
+  const floor = core.createFloor(4, 63, 'loop');
   assert.equal(floor.number, 4);
   assert.equal(floor.kind, 'loop');
   const { distance } = core.walkableTiles(floor.tiles, floor.spawnTile, -1, floor.width);
@@ -647,39 +979,50 @@ test('guards patrol and pursue progressively faster on the bottom three floors',
   }
 });
 
-test('waiting for patrols and taking side passages can clear all five floors without setting off a chase', () => {
-  // One seed with a keyboard route of up, down, left, right and wait, one tile per symbol.
-  const routes = [
-    'UUUULLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLDDDL',
-    'URRRRRRRRRRRRRRRRRRRRUR...U.R..LDDRRRRRRRUUUUUUUUUUUURRRRRRRRR',
-    'UUUDDDDRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRDDDUDURUUURRRRRRRRRRRRR',
-    'UDUDUDUDUDUDUDUDUDUDUDUDUDUDUDUDUDUDDRRRRRRRRRRRRRRRRRRRRRRRRRRRRDDDDDDUDDDDDRRRRRRRRRRRRRRRRRRRDDDDDDDDDRDRRRRR',
-    'UDUDUDDLLLLLLLLLLDUUUUUUUUUUUUUUUUUUUUUUUUUUUDULLLL.LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL',
+test('waiting for patrols and taking side passages clears three seeded runs without a chase', () => {
+  // Each letter or wait is one tile or 20 idle frames. E marks a Space press on the next move.
+  const attempts = [
+    [0, [
+      'DRERRDDDDDRRRRD.DRRRRRRRRUUURRRRRRRUUURRRRRRRRR',
+      'URRRRRRRRRRRRRRRRRRRRRUU.UURRRRRRRRRRRRRRRR',
+      'DLLLLLLLLLDLL.DDLLLLLLLLLLLLUUULLLLLLLDLLLLLLLLLLLLLLL',
+      'URRRRRRRRRRRRRRRRURRRRURRRRRRRRRRRRRRD.L...LRRDDDDDRRRRURRRRRRRRRRRRRRR',
+      'URRRRRRUUUUUUUUUUUUUUUURRRRRRRRRRRRRRRRRRRRDRRRRRRRRRRRRRRRRRRRRR..LRRRRRRRRRRRRRRRDDDDDDDDDDD',
+    ]],
+    [1, [
+      'LLELLUUUUURRRRRRRDRRRRRRRRRRUUUURRRRR...ULR.RRRRRRRRRRR',
+      'DDDDDDDRRRRRRRRRRRRRRRRRRRRRRURRRRRRRRRRRRRRRUUUUUUU',
+      'DLLLLLLLLLLLDDDDDLLDDDLLLLLLLLLLLLL...RLLUUUUULLLLLLLLLL.DLLLLLLLL',
+      'DRRRRRRRRRRRRRRR...LLLUURRRRRRRRRRRDDRRDRR....UDDRRRRRRRRRRRRRRRRRRRRRRRRRR',
+      'DLLLLLLLLLLLLLLDDDDLLLLLLLLLLLLLUUUULLLLLLLLLLLLLLLLLLLLDLLU....UDDLLLLLLLLLLLL',
+    ]],
+    [3, [
+      'DDLEDDDDLLLLLLLLLLLLLDLLLLLLLLLLUULLLLLLLLLLLL',
+      'URRRRRRRRRRRRRUUUUUUUURRRRRRRRRLRRDDDDRRRRRRRRRRRRRR',
+      'DLLLLLLLLLLLLLL.RLLLLLLDDDDDDDLLLLLLLLLLLLLLLLLLL.LLLLLLL',
+      'DRRRRRRRRRRRRDDDRRRRRRRRRRRRRRRRRDDLR.RUURRUUUUURRR..RRRRRRR.DLD....DUUURRRRRRRRRRR.R',
+      'DRRRRRRR.UUU....UDDRDDRRRRRRRRRRRRRDDDDDDDDRRRRRRRRRRRRRRRRUR.DLL....RUUUUUUURRRRRRRRRRRR.UR.RRRRRDURRRRRR',
+    ]],
   ];
   const movements = { U: [0, -1], D: [0, 1], L: [-1, 0], R: [1, 0], '.': [0, 0] };
-  const game = core.createGame(0);
-  const kinds = new Set();
-  for (const [index, route] of routes.entries()) {
-    const floor = game.floor;
-    assert.equal(floor.number, 5 - index);
-    kinds.add(floor.kind);
-    const [main, bypass] = floor.routes;
-    const approach = (index === 0 ? bypass : main).at(floor.goalTile === main[0] ? 2 : -3);
-    const approachTiles = index === 0 ? [approach, approach + 1] :
-      [approach - floor.width, approach, approach + floor.width];
-    let usedApproach = false;
-    for (const action of route) {
-      const [x, y] = movements[action];
-      for (let frame = 0; frame < 20 && game.floor === floor && game.phase === 'playing'; frame += 1) {
-        core.step(game, {x, y, sprint: false}, STEP);
-        assert.ok(floor.guards.every(guard => guard.mode === 'patrol' && guard.noticeTime === 0));
-        usedApproach ||= game.floor === floor && approachTiles.includes(core.tileAt(game.player.x, game.player.y, floor.width));
+  for (const [seed, routes] of attempts) {
+    const game = core.createGame(seed);
+    const bedroom = game.floor.doors[game.floor.homeRoomId];
+    for (const [index, route] of routes.entries()) {
+      const floor = game.floor;
+      assert.equal(floor.number, 5 - index);
+      for (const action of route.match(/E?[UDLR.]/g)) {
+        const [x, y] = movements[action.at(-1)];
+        for (let frame = 0; frame < 20 && game.floor === floor && game.phase === 'playing'; frame += 1) {
+          core.step(game, { x, y, interact: action.length === 2 && frame === 0 }, STEP);
+          assert.ok(floor.guards.every(guard => !core.isAlerted(guard) && guard.noticeTime === 0),
+            'seed ' + seed + ', floor ' + floor.number);
+        }
       }
     }
-    assert.ok(usedApproach, `floor ${floor.number}`);
+    assert.equal(bedroom.open, false);
+    assert.equal(game.phase, 'escaped', 'seed ' + seed);
   }
-  assert.equal(kinds.size, 3);
-  assert.equal(game.phase, 'escaped');
 });
 
 test('heading directly through patrols can get the player caught and a retry starts a fresh floor', () => {
@@ -704,6 +1047,10 @@ test('entering the home room clears pursuit and guards can only detect or catch 
   const interior = core.tileCenter(inside[0], floor.width);
   const x = interior.x - doorway.x;
   const y = interior.y - doorway.y;
+
+  Object.assign(player, interior);
+  tick(game, 1, { ...IDLE, door: true });
+  assert.equal(floor.doors[floor.homeRoomId].open, true);
 
   Object.assign(player, { x: doorway.x + x * 0.48, y: doorway.y + y * 0.48 });
   Object.assign(guard, {

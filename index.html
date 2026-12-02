@@ -3,16 +3,19 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#080d0d">
+    <meta name="theme-color" content="#0b1111">
     <title>기숙사 탈출하기</title>
-    <link rel="stylesheet" href="style.css">
-    <script src="game-map.js" defer></script>
-    <script src="game-items.js" defer></script>
-    <script src="game-core.js" defer></script>
-    <script src="game-audio.js" defer></script>
-    <script src="game-dialogue.js" defer></script>
-    <script src="game-horror.js" defer></script>
-    <script src="game.js" defer></script>
+    <link rel="stylesheet" href="src/style.css">
+    <script src="src/game-map.js" defer></script>
+    <script src="src/game-stealth.js" defer></script>
+    <script src="src/game-items.js" defer></script>
+    <script src="src/game-core.js" defer></script>
+    <script src="src/game-audio.js" defer></script>
+    <script src="src/game-dialogue.js" defer></script>
+    <script src="src/game-art.js" defer></script>
+    <script src="src/game-horror.js" defer></script>
+    <script src="src/game-dev.js" defer></script>
+    <script src="src/game.js" defer></script>
   </head>
   <body>
     <main class="game" aria-label="기숙사 탈출하기">
@@ -41,11 +44,11 @@
           <div class="inventory" aria-label="소지품">
             <div class="inventory-slot" id="passive-slot" role="group">
               <div class="inventory-cell"><canvas width="12" height="12" aria-hidden="true" hidden></canvas></div>
-              <span>패시브</span>
+              <span>장비</span>
             </div>
             <div class="inventory-slot" id="active-slot" role="group">
               <div class="inventory-cell"><canvas width="12" height="12" aria-hidden="true" hidden></canvas></div>
-              <span>액티브</span>
+              <span>소모품</span>
             </div>
           </div>
           <span class="fatigue" id="fatigue" role="status" hidden></span>
@@ -54,6 +57,7 @@
         </div>
 
         <div class="alert" id="alert" role="status" hidden></div>
+        <div class="door-prompt" id="door-prompt" role="status" hidden><kbd class="door-space-key">Space</kbd> <kbd>E</kbd> <span></span></div>
 
         <div class="item-card" id="item-card" role="status" hidden>
           <div class="dialogue-bubble">
@@ -73,8 +77,15 @@
         <div class="play-controls" aria-label="조작법">
           <span><kbd aria-label="화살표 키">↑ ↓ ← →</kbd> 이동</span>
           <span><kbd>Shift</kbd> 달리기</span>
-          <span><kbd>Space</kbd> 줍기 · 사용</span>
+          <span><kbd>E</kbd> 문 열기 · 닫기</span>
+          <span><kbd>Space</kbd> 문 · 줍기 · 사용</span>
+          <button type="button" class="developer-toggle" id="developer-toggle" aria-haspopup="dialog" hidden><kbd>F2</kbd> 개발 도구</button>
         </div>
+
+        <figure class="developer-map" id="developer-map" hidden>
+          <canvas width="270" height="155" aria-hidden="true"></canvas>
+          <figcaption>청록 경로 · 적색 닫힌 문 · 황색 소음</figcaption>
+        </figure>
       </div>
 
       <div class="scene-transition" id="scene-transition" hidden>
@@ -111,22 +122,55 @@
         <button class="keypad-close" id="keypad-close" type="button">닫기</button>
       </dialog>
 
-      <div class="scare-screen" id="scare-screen" hidden>
-        <img src="jeff-the-killer.png" alt="제프 더 킬러">
+      <dialog class="keypad developer-panel" id="developer-panel" aria-labelledby="developer-title">
+        <h2 id="developer-title">개발 도구</h2>
+        <p id="developer-location"></p>
+        <fieldset class="developer-options">
+          <legend>테스트 설정</legend>
+          <label><input type="checkbox" name="immune"> 포획 면역</label>
+          <label><input type="checkbox" name="fullLight"> 어둠 해제</label>
+          <label><input type="checkbox" name="unlimitedStamina"> 무한 스태미나</label>
+          <label><input type="checkbox" name="disableThreats"> 사감 · CCTV 정지</label>
+          <label><input type="checkbox" name="overlay"> 경로 · 문 · 소음 표시</label>
+        </fieldset>
+        <form class="developer-floor" id="developer-floor">
+          <label for="developer-floor-number">이동할 층</label>
+          <select id="developer-floor-number">
+            <option value="5">5층</option>
+            <option value="4">4층</option>
+            <option value="3">3층</option>
+            <option value="2">2층</option>
+            <option value="1">1층</option>
+          </select>
+          <button type="submit">이동</button>
+        </form>
+        <div class="developer-actions">
+          <button type="button" id="developer-restart">같은 시드로 재시작</button>
+          <button type="button" id="developer-close">닫기</button>
+        </div>
+      </dialog>
+
+      <div class="scare-screen" id="scare-screen" aria-hidden="true" hidden>
+        <img src="assets/legacy/jeff-the-killer.png" alt="" fetchpriority="low">
       </div>
 
-      <section class="screen" id="screen" aria-labelledby="screen-title" data-screen="start">
+      <section class="screen game-screen" id="screen" aria-labelledby="screen-title" data-screen="start">
+        <div class="screen-photo" aria-hidden="true"></div>
+        <div class="escape-reveal" aria-hidden="true"><div class="escape-sparks"></div></div>
         <div class="screen-content">
-          <div class="screen-mark" aria-hidden="true"></div>
+          <div class="escape-check" aria-hidden="true"></div>
+          <p class="screen-kicker" id="screen-kicker" hidden></p>
           <h1 id="screen-title">기숙사<br>탈출하기</h1>
-          <p id="screen-description">사감 선생님을 피해 5층에서 1층 출구까지 내려가세요.</p>
-          <p class="escape-time" id="escape-time" hidden></p>
+          <p id="screen-description">사감을 피해 1층 현관으로 나가세요.</p>
+          <p id="seed-caption" hidden></p>
+          <p class="escape-time" id="escape-time" hidden><span>탈출 시간</span><strong id="escape-duration"></strong></p>
+          <button class="start-button" id="start" type="button"><span id="start-label">탈출 시작</span><span id="start-icon" aria-hidden="true">↘</span></button>
           <div class="start-controls" id="start-controls" aria-label="조작법">
-            <span><kbd aria-label="화살표 키">↑ ↓ ← →</kbd> 이동</span>
+            <span><kbd aria-label="화살표 키">← ↑ ↓ →</kbd> 이동</span>
             <span><kbd>Shift</kbd> 달리기</span>
-            <span><kbd>Space</kbd> 대사 · 줍기 · 사용</span>
+            <span><kbd>E</kbd> 문 열기 · 닫기</span>
+            <span><kbd>Space</kbd> 대사 · 문 · 줍기 · 사용</span>
           </div>
-          <button id="start" type="button">탈출 시작</button>
         </div>
       </section>
 

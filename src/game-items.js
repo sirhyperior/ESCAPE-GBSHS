@@ -16,7 +16,7 @@
       ],
     },
     monster: {
-      name: '몬스터',
+      name: '에너지 드링크',
       type: 'active',
       consumable: true,
       description: '학생들이 물처럼 마시는 카페인 에너지 드링크. 마시면 힘이 솟는다고 한다.',
@@ -33,7 +33,7 @@
       type: 'active',
       consumable: true,
       description: '누군가 집에서 가져온 비비탄총. 총알은 하나밖에 없지만 맞으면 아플 것 같다.',
-      feedback: { color: '#ffd288', stun: '사감 선생님께서 멈추셨습니다' },
+      feedback: { color: '#ffd288', stun: '추격을 멈췄다' },
       palette: { o: '#252427', d: '#65616b', s: '#b4acad', r: '#ff9b52' },
       pixels: [
         '............', '............', '.....o...o..', '..ossssssor.',
@@ -54,10 +54,10 @@
       ],
     },
     aiGlasses: {
-      name: 'AI 안경',
+      name: '길찾기 안경',
       type: 'passive',
       description: '요즘 논란이 되는 물건이라 학교에 있으면 안될 것 같다. 배터리가 거의 남아있지 않다.',
-      feedback: { color: '#8bdce4', held: '최단 경로 표시', spent: 'AI 안경 방전' },
+      feedback: { color: '#8bdce4', held: '최단 경로 표시', spent: '길찾기 안경 방전' },
       palette: { o: '#17272d', d: '#467988', c: '#77d4e0', l: '#d3f6f1' },
       pixels: [
         '............', '............', '............', '..oo....oo..',

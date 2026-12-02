@@ -3,14 +3,17 @@
 
   const map = typeof module === 'object' && module.exports ? require('./game-map.js') : root.DormMap;
   const items = typeof module === 'object' && module.exports ? require('./game-items.js') : root.DormItems;
+  const stealth = typeof module === 'object' && module.exports ? require('./game-stealth.js') : root.DormStealth;
   const {
     WIDTH, HEIGHT, WALL, LAYOUTS, randomSource, choose, shuffle, tileAt, tileCenter,
-    isWall, isSolid, walkableTiles, createLayout, placeRoomItems, cameraMounts, createPassage, isStudyDesk,
+    walkableTiles, createLayout, placeRoomItems, cameraMounts, createPassage, isStudyDesk,
   } = map;
+  const { isWall, isSolid } = stealth;
   const MIN_ROUTE = 26;
   const MIN_GUARD_DISTANCE = 12;
   const GUARD_SPAWN_SPACING = 7;
   const STAIR_PATROL_CLEARANCE = 3;
+  const FLOOR_GENERATION_ATTEMPTS = 24;
   const GUARD_COUNTS = [0, 4, 3, 3, 2, 1];
   const CAMERA_COUNTS = [0, 6, 4, 2, 0, 0];
   const PLAYER_RADIUS = 0.25;
@@ -29,6 +32,10 @@
   const SNEAKER_STAMINA = 0.5;
   const RECOVERY_DELAY = 0.75;
   const SEARCH_TIME = 2.5;
+  const ROOM_SEARCH_TIME = 4.5;
+  const SPRINT_INVESTIGATION_BOOST = 1.2;
+  const INVESTIGATION_DOOR_CHANCE = 0.7;
+  const INVESTIGATION_PEEK_TIME = 0.75;
   const EPSILON = 1e-9;
   const ITEM_IDS = Object.keys(items).filter(id => id !== 'phone');
   const PHONE_SPAWN_CHANCE = 0.14;
@@ -137,13 +144,38 @@
     return lookouts;
   }
 
-  function createFloor(number, seed, kind, area = 'boys') {
-    const random = randomSource(seed);
+  function hasConnectedPatrol(links) {
+    if (!links.size) return false;
+    const reached = new Set([links.keys().next().value]);
+    for (const tile of reached) {
+      const neighbors = links.get(tile);
+      if (!neighbors.size) return false;
+      for (const next of neighbors) reached.add(next);
+    }
+    return reached.size === links.size;
+  }
+
+  function hasStairApproaches(layout, start, stair, targets) {
+    const { tiles, width, routes: [main, bypass] } = layout;
+    const near = stair === main[0] ? 2 : -3;
+    const mainCut = main.at(near);
+    const bypassCut = bypass.at(near);
+    if (Math.abs(mainCut - stair) !== 2 || Math.abs(bypassCut - stair) !== 2 * width) return false;
+    for (const cut of [[mainCut - width, mainCut, mainCut + width], [bypassCut, bypassCut + 1]]) {
+      const open = tiles.slice();
+      for (const tile of cut) open[tile] = WALL;
+      const { distance } = walkableTiles(open, start, -1, width);
+      if (!targets.some(tile => distance[tile] !== -1)) return false;
+    }
+    return true;
+  }
+
+  function populateFloor(layout, number, seed, random, area) {
     const girls = area === 'girls';
-    const layout = createLayout(random, kind, 5 - number, girls);
     const { tiles, rooms, routes, width } = layout;
     const [main] = routes;
     const bedrooms = rooms.filter(room => !room.lounge);
+    if (rooms.length < 6 || bedrooms.length < 2) return null;
     const ends = [main[0], main.at(-1)].map(tile => {
       const { distance } = walkableTiles(tiles, tile, -1, width);
       const farthest = Math.max(...bedrooms.map(room => distance[room.tile]));
@@ -154,17 +186,21 @@
     if (goal.farthest < MIN_ROUTE && entry.farthest > goal.farthest) {
       [goal, entry] = [entry, goal];
     }
-    const minimum = Math.min(MIN_ROUTE, goal.farthest);
-    const starts = bedrooms.filter(room => goal.distance[room.tile] >= minimum);
+    if (goal.farthest < MIN_ROUTE || rooms.some(room => goal.distance[room.tile] < 0)) return null;
+    const starts = bedrooms.filter(room => goal.distance[room.tile] >= MIN_ROUTE);
     starts.sort((a, b) => entry.distance[a.tile] - entry.distance[b.tile]);
     const bedroomTile = choose(starts.slice(0, 2), random).tile;
     const goalTile = goal.tile;
     const goalTiles = [goalTile - width, goalTile, goalTile + width];
     const upTile = number === 5 ? null : entry.tile;
     const spawnTile = upTile === null ? bedroomTile : stairLanding(main, upTile);
+    if (goal.distance[spawnTile] < MIN_ROUTE || goalTiles.some(tile => goal.distance[tile] < 0)) return null;
+    if (!hasStairApproaches(layout, spawnTile, goalTile, goalTiles)) return null;
+    if (upTile !== null && !hasStairApproaches(layout, goalTile, upTile, [upTile])) return null;
     const homeRoomId = !girls && number === 5 ? layout.roomsByTile[spawnTile] : null;
     const transferTile = girls ? choose(bedrooms, random).tile : null;
     const patrolLinks = corridorLinks(routes, upTile === null ? [goalTile] : [goalTile, upTile], width);
+    if (!hasConnectedPatrol(patrolLinks)) return null;
     const lookouts = doorwayLookouts(rooms, patrolLinks);
     const difficulty = Math.max(0, 4 - number);
     const patrolSpeed = PATROL_SPEED + 0.1 * difficulty;
@@ -178,6 +214,7 @@
     };
     if (!girls && number >= 4) placePhone(floor, randomSource(seed ^ 0xab87db63));
     floor.cameras = placeCameras(floor, randomSource(seed ^ 0x62a3fb71));
+    if (floor.cameras.length !== CAMERA_COUNTS[number] + (girls ? 4 : 0)) return null;
 
     const distance = walkableTiles(tiles, spawnTile, -1, width).distance;
     const transferDistance = girls ? walkableTiles(tiles, transferTile, -1, width).distance : null;
@@ -188,6 +225,7 @@
         Math.hypot(point.x - exit.x, point.y - exit.y) >= 4;
     });
     const guardCount = GUARD_COUNTS[number] + (girls ? 3 : 0);
+    if (candidates.length < guardCount) return null;
     for (let index = 0; index < guardCount; index += 1) {
       const separation = tile => {
         const point = tileCenter(tile, width);
@@ -219,6 +257,27 @@
       guard.angle = guard.targetAngle = Math.atan2(next.y - guard.y, next.x - guard.x);
       floor.guards.push(guard);
     }
+    stealth.initializeDoors(floor);
+    return floor;
+  }
+
+  function createFloor(number, seed, kind, area = 'boys') {
+    const random = randomSource(seed);
+    const profile = kind ?? choose(LAYOUTS, random);
+    const depth = 5 - number;
+    const dense = area === 'girls';
+    for (let attempt = 0; attempt < FLOOR_GENERATION_ATTEMPTS; attempt += 1) {
+      const layout = createLayout(random, profile, depth, dense);
+      const floor = populateFloor(layout, number, seed, random, area);
+      if (floor) return floor;
+    }
+
+    // A fixed layout and placement seed keeps an exceptional floor playable.
+    const fallbackSeed = 0;
+    const fallbackRandom = randomSource(fallbackSeed);
+    const layout = createLayout(fallbackRandom, 'straight', depth, dense, true);
+    const floor = populateFloor(layout, number, fallbackSeed, fallbackRandom, area);
+    if (!floor) throw new Error('The fallback floor is invalid');
     return floor;
   }
 
@@ -249,8 +308,9 @@
   function enterFloor(game, number, arrivingFromPassage = false) {
     let floor = game.floors.get(number);
     if (!floor) {
-      const kind = game.layoutOrder[(5 - number) % game.layoutOrder.length];
-      floor = createFloor(number, Math.floor(game.random() * 4294967296), kind, game.area);
+      const dormSeed = game.area === 'girls' ? 0x8db3d2d5 : 0x4d9e6289;
+      const floorSeed = game.seed ^ dormSeed ^ Math.imul(number, 0x9e3779b1);
+      floor = createFloor(number, floorSeed, undefined, game.area);
       game.floors.set(number, floor);
     }
     placeSecretDoor(game, floor);
@@ -262,7 +322,7 @@
       arrival = openLanding(floor, stair);
       angle = stairLanding(floor.routes[0], stair) > stair ? 0 : Math.PI;
     } else {
-      const { previous } = walkableTiles(floor.tiles, goalTile, arrival, width);
+      const { previous } = walkableTiles(floor.openTiles, goalTile, arrival, width);
       const from = tileCenter(arrival, width);
       const next = tileCenter(previous[arrival], width);
       angle = Math.atan2(next.y - from.y, next.x - from.x);
@@ -278,15 +338,16 @@
     game.shot = null;
     game.alertCamera = null;
     game.cameraAlertUntil = 0;
+    game.lastNoise = null;
+    game.sprintDistance = null;
+    game.nextSprintSoundAt = 0;
   }
 
   function createGame(seed) {
-    const random = randomSource(seed);
     const game = {
-      random,
+      seed: seed >>> 0,
       itemRandom: randomSource(seed ^ 0xe43aef29),
       secretRandom: randomSource(seed ^ 0x763d16a7),
-      layoutOrder: shuffle(LAYOUTS.slice(), random),
       floors: new Map(),
       area: 'boys',
       secrets: new Map(),
@@ -295,6 +356,8 @@
       study: null,
       phase: 'playing',
       time: 0,
+      events: [],
+      dev: { immune: false, fullLight: false, unlimitedStamina: false, disableThreats: false, overlay: false },
       player: {
         x: 0, y: 0, angle: 0, stamina: MAX_STAMINA, restTime: 0,
         sprintLocked: false, exhausted: false, sprinting: false,
@@ -346,11 +409,28 @@
 
   function guardLight(guard, floor, time) {
     if (floor && effectActive(floor.empUntil, time)) return null;
-    return guard.mode === 'patrol' ? PATROL_LIGHT : CHASE_LIGHT;
+    return isAlerted(guard) ? CHASE_LIGHT : PATROL_LIGHT;
   }
 
   function playerLight(game) {
     return game.inventory.passive?.id === 'nightVision' ? NIGHT_VISION_LIGHT : PLAYER_LIGHT;
+  }
+
+  function roomHallView(floor, player, light = PLAYER_LIGHT) {
+    const { width, tiles, roomsByTile, doors } = floor;
+    const door = doors?.[roomsByTile[tileAt(player.x, player.y, width)]];
+    if (!door) return null;
+    const hall = tileCenter(door.hall[0], width);
+    const threshold = tileCenter(door.tiles[0], width);
+    const dx = hall.x - threshold.x;
+    const dy = hall.y - threshold.y;
+    const reach = Math.hypot(door.x - player.x, door.y - player.y) + 0.8;
+    const sight = { ...light, range: Math.max(light.range, reach) };
+    const faces = [door, ...door.tiles.map(tile => tileCenter(tile, width))];
+    const lit = faces.some(({ x, y }) =>
+      seesTarget(tiles, player, { x: x - 0.51 * dx, y: y - 0.51 * dy }, sight, width));
+    if (!lit) return null;
+    return { x: door.x + 0.51 * dx, y: door.y + 0.51 * dy, angle: Math.atan2(dy, dx), reach };
   }
 
   function maxStamina(game) {
@@ -469,7 +549,8 @@
     if (!hasItemRoute(game)) return [];
     const { floor, player } = game;
     const start = tileAt(player.x, player.y, floor.width);
-    const tiles = floor.upTile === null ? floor.tiles : floor.tiles.slice();
+    const base = floor.openTiles ?? floor.tiles;
+    const tiles = floor.upTile === null ? base : base.slice();
     if (floor.upTile !== null) tiles[floor.upTile] = WALL;
     const { distance, previous } = walkableTiles(tiles, start, -1, floor.width);
     let nearest = -1;
@@ -500,10 +581,15 @@
 
   function updatePlayer(game, input, dt) {
     const { player, floor } = game;
+    if (game.dev.unlimitedStamina) {
+      player.stamina = maxStamina(game);
+      player.exhausted = false;
+      player.sprintLocked = false;
+    }
     if (!input.sprint || input.sprintReleased) player.sprintLocked = false;
 
     const magnitude = Math.hypot(input.x, input.y);
-    const freeSprint = effectActive(player.freeSprintUntil, game.time);
+    const freeSprint = game.dev.unlimitedStamina || effectActive(player.freeSprintUntil, game.time);
     const canSprint = magnitude > 0 && input.sprint && !player.sprintLocked && !player.exhausted && player.stamina > EPSILON;
     const sprintTime = canSprint ? (freeSprint ? dt : Math.min(dt, player.stamina)) : 0;
     const speed = player.exhausted ? EXHAUSTED_SPEED : WALK_SPEED;
@@ -576,16 +662,22 @@
     const fraction = Math.min(1, travel / distance);
     const x = distance <= travel ? target.x : guard.x + dx * fraction;
     const y = distance <= travel ? target.y : guard.y + dy * fraction;
-    if (!canApproach(floor, guard, x, y)) return -1;
+    if (!canStand(floor, x, y, GUARD_RADIUS) || !canApproach(floor, guard, x, y)) return -1;
     guard.x = x;
     guard.y = y;
     return Math.max(0, travel - distance);
   }
 
-  function setPath(guard, {tiles, width}, target) {
+  function setPath(guard, { tiles, width, doorRevision }, target) {
     const start = tileAt(guard.x, guard.y, width);
-    const { previous } = walkableTiles(tiles, start, target, width);
-    setPathFromSearch(guard, target, previous, width);
+    const { distance, previous } = walkableTiles(tiles, start, target, width);
+    guard.pathRevision = doorRevision;
+    if (distance[target] >= 0) setPathFromSearch(guard, target, previous, width);
+    else {
+      guard.path = [];
+      guard.pathIndex = 0;
+      guard.pathTarget = target;
+    }
   }
 
   function setPathFromSearch(guard, target, previous, width) {
@@ -608,16 +700,33 @@
     guard.mode = 'patrol';
     guard.unseenTime = 0;
     guard.lastSeen = null;
+    guard.lastSeenDirectTile = null;
+    guard.witnessedDoor = null;
+    guard.investigation = null;
     guard.lookTime = 0;
     guard.lookCooldown = 1;
-    rejoinPatrol(floor, guard);
+    if (rejoinPatrol(floor, guard)) guard.exitDoor = null;
+    else guard.exitDoor = floor.doors?.[floor.roomsByTile[tileAt(guard.x, guard.y, floor.width)]] ?? null;
   }
 
-  function clearAlert(floor) {
+  function isAlerted(guard) {
+    return guard.mode === 'chase' || guard.mode === 'search';
+  }
+
+  function clearAlert(floor, preserveInvestigation = false) {
     for (const guard of floor.guards) {
       guard.noticeTime = 0;
-      if (guard.mode !== 'patrol') returnToPatrol(floor, guard);
+      if (guard.mode !== 'patrol' && !(preserveInvestigation && guard.mode === 'investigate')) returnToPatrol(floor, guard);
     }
+  }
+
+  function jumpToFloor(game, number) {
+    if (game.phase !== 'playing' || (game.area !== 'boys' && game.area !== 'girls') ||
+      !Number.isInteger(number) || number < 1 || number > 5 || number === game.floor.number) return false;
+    clearAlert(game.floor);
+    if (number < game.floor.number && game.inventory.passive?.id === 'aiGlasses') game.inventory.passive = null;
+    enterFloor(game, number);
+    return true;
   }
 
   function showItemEffect(game, id, { key = 'used', until, floorNumber = null } = {}) {
@@ -739,7 +848,7 @@
         let target = null;
         let nearest = Infinity;
         for (const guard of floor.guards) {
-          if (guard.mode === 'patrol') continue;
+          if (!isAlerted(guard)) continue;
           const distance = Math.hypot(guard.x - player.x, guard.y - player.y);
           if (distance >= nearest) continue;
           target = guard;
@@ -810,6 +919,7 @@
       guard.previousPatrolTile = -1;
       setPathFromSearch(guard, guard.patrolTile, previous, width);
     }
+    return closest < Infinity;
   }
 
   function setPatrolStep(guard, tile, width) {
@@ -865,12 +975,10 @@
     ));
   }
 
-  function pursue(floor, guard, dt) {
-    const target = guard.lastSeen;
+  function pursuePoint(floor, guard, target, travel) {
     const distance = Math.hypot(target.x - guard.x, target.y - guard.y);
     if (distance < EPSILON) return;
 
-    const travel = floor.chaseSpeed * dt;
     if (clearPath(floor, guard, target, distance)) {
       guard.pathTarget = -1;
       moveToward(floor, guard, target, travel);
@@ -878,9 +986,98 @@
     }
 
     const targetTile = tileAt(target.x, target.y, floor.width);
-    if (targetTile !== guard.pathTarget) setPath(guard, floor, targetTile);
-    const remaining = followPath(floor, guard, travel);
-    if (remaining > EPSILON) moveToward(floor, guard, target, remaining);
+    if (targetTile !== guard.pathTarget || guard.pathRevision !== floor.doorRevision) setPath(guard, floor, targetTile);
+    followPath(floor, guard, travel);
+  }
+
+  function approachDoor(game, guard, door, side, travel) {
+    const { floor } = game;
+    if (stealth.doorDistance(floor, guard, door, castRay) < Infinity) {
+      stealth.setDoor(game, door, true, 'guard');
+      guard.pathTarget = -1;
+      return true;
+    }
+    const [first, last] = door[side].map(tile => tileCenter(tile, floor.width));
+    const closer = Math.hypot(first.x - guard.x, first.y - guard.y) <= Math.hypot(last.x - guard.x, last.y - guard.y);
+    pursuePoint(floor, guard, closer ? first : last, travel);
+    return false;
+  }
+
+  function routeInvestigation(floor, guard, noise) {
+    const { target, previous, distance } = stealth.investigationPath(floor, guard, noise);
+    guard.pathRevision = floor.doorRevision;
+    setPathFromSearch(guard, target, previous, floor.width);
+    return distance;
+  }
+
+  function startInvestigation(floor, guard, noise, time) {
+    const previous = guard.investigation;
+    const door = stealth.investigationDoor(floor, noise);
+    const continuing = door !== null && previous?.door === door;
+    const speed = floor.patrolSpeed * (noise.type === 'sprint' ? SPRINT_INVESTIGATION_BOOST : 1);
+    const distance = routeInvestigation(floor, guard, noise);
+    guard.mode = 'investigate';
+    guard.investigation = {
+      noise, door, speed, heardAt: time, until: time + 2 + distance / speed,
+      checkedDoor: continuing && previous.checkedDoor,
+      peekUntil: continuing ? previous.peekUntil : 0,
+    };
+  }
+
+  function investigate(game, guard, dt) {
+    const { floor, time } = game;
+    const inspection = guard.investigation;
+    const { noise, door, speed, until, peekUntil } = inspection;
+    if (time >= until) {
+      returnToPatrol(floor, guard);
+      return;
+    }
+    if (time < peekUntil) {
+      guard.targetAngle = Math.atan2(door.y - guard.y, door.x - guard.x);
+      return;
+    }
+    if (guard.pathRevision !== floor.doorRevision) routeInvestigation(floor, guard, noise);
+    if (followPath(floor, guard, speed * dt) <= EPSILON) return;
+
+    guard.targetAngle = Math.atan2(noise.y - guard.y, noise.x - guard.x);
+    if (!door || door.open || inspection.checkedDoor) return;
+    const guardRoom = floor.roomsByTile[tileAt(guard.x, guard.y, floor.width)];
+    if (guardRoom === door.roomId || stealth.doorDistance(floor, guard, door, castRay) === Infinity) return;
+    inspection.checkedDoor = true;
+    if (floor.random() < INVESTIGATION_DOOR_CHANCE) {
+      stealth.setDoor(game, door, true, 'guard');
+      inspection.peekUntil = time + INVESTIGATION_PEEK_TIME;
+      guard.targetAngle = Math.atan2(door.y - guard.y, door.x - guard.x);
+    }
+  }
+
+  function updateWitnessedDoor(floor, guard, player, directSight) {
+    const current = tileAt(player.x, player.y, floor.width);
+    const roomId = floor.roomsByTile[current];
+    const door = floor.doorByTile?.get(guard.lastSeenDirectTile);
+    // Seeing the threshold is enough to follow an entry that ends just out of sight.
+    if (isAlerted(guard) && door?.roomId === roomId) guard.witnessedDoor = door;
+    else if (directSight && guard.witnessedDoor?.roomId !== roomId) guard.witnessedDoor = null;
+    guard.lastSeenDirectTile = directSight ? current : null;
+  }
+
+  function pursuePlayer(game, guard, dt) {
+    const { floor } = game;
+    const travel = floor.chaseSpeed * dt;
+    const door = guard.witnessedDoor;
+    const guardRoom = floor.roomsByTile[tileAt(guard.x, guard.y, floor.width)];
+    if (door && !door.open && guardRoom !== door.roomId && !approachDoor(game, guard, door, 'hall', travel)) return;
+    if (guard.mode === 'chase' || !door) {
+      pursuePoint(floor, guard, guard.lastSeen, travel);
+      return;
+    }
+
+    const center = tileCenter(floor.rooms[door.roomId].tile, floor.width);
+    if (Math.hypot(center.x - guard.x, center.y - guard.y) > 0.1) pursuePoint(floor, guard, center, travel);
+    else {
+      const heading = Math.atan2(center.y - door.y, center.x - door.x);
+      guard.targetAngle = heading + Math.sin(guard.unseenTime * 4) * Math.PI / 2;
+    }
   }
 
   function turnGuard(guard, dt) {
@@ -890,49 +1087,73 @@
     guard.angle += Math.sign(shortest) * Math.min(Math.abs(shortest), speed * dt);
   }
 
-  function updateGuard(floor, guard, player, light, dt, tracked) {
-    const visible = tracked || (light && seesTarget(floor.tiles, guard, player, light, floor.width));
-    if (guard.mode === 'patrol') {
+  function updateGuard(game, guard, light, dt, tracked) {
+    const { floor, player, time } = game;
+    const directSight = light && seesTarget(floor.tiles, guard, player, light, floor.width);
+    const visible = tracked || directSight;
+    if (!isAlerted(guard)) {
       guard.noticeTime = visible ? guard.noticeTime + dt : 0;
       if (visible && !tracked && guard.noticeTime < NOTICE_TIME - EPSILON) {
+        guard.lastSeenDirectTile = directSight ? tileAt(player.x, player.y, floor.width) : null;
         guard.targetAngle = Math.atan2(player.y - guard.y, player.x - guard.x);
         turnGuard(guard, dt);
         return;
       }
     }
 
+    updateWitnessedDoor(floor, guard, player, directSight);
     if (visible) {
-      if (guard.mode === 'patrol') guard.pathTarget = -1;
+      if (!isAlerted(guard)) guard.pathTarget = -1;
       guard.mode = 'chase';
+      guard.investigation = null;
+      guard.exitDoor = null;
       guard.noticeTime = 0;
       guard.lastSeen = { x: player.x, y: player.y };
       guard.unseenTime = 0;
-    } else if (guard.mode !== 'patrol') {
+    } else if (isAlerted(guard)) {
       guard.mode = 'search';
       guard.unseenTime += dt;
-      if (guard.unseenTime >= SEARCH_TIME - EPSILON) returnToPatrol(floor, guard);
+      const searchTime = guard.witnessedDoor ? ROOM_SEARCH_TIME : SEARCH_TIME;
+      if (guard.unseenTime >= searchTime - EPSILON) returnToPatrol(floor, guard);
     }
 
-    if (guard.mode === 'patrol') patrol(floor, guard, dt);
-    else pursue(floor, guard, dt);
+    if (guard.mode === 'investigate') investigate(game, guard, dt);
+    else if (isAlerted(guard)) pursuePlayer(game, guard, dt);
+    else {
+      const roomDoor = floor.doors?.[floor.roomsByTile[tileAt(guard.x, guard.y, floor.width)]];
+      if (roomDoor && !roomDoor.open) guard.exitDoor = roomDoor;
+      if (!guard.exitDoor) patrol(floor, guard, dt);
+      else if (guard.exitDoor.open || approachDoor(game, guard, guard.exitDoor, 'inside', floor.patrolSpeed * dt)) {
+        guard.exitDoor = null;
+        rejoinPatrol(floor, guard);
+      }
+    }
     turnGuard(guard, dt);
   }
 
   function step(game, input, dt) {
+    game.events.length = 0;
     if (game.phase !== 'playing' || game.phoneCall || game.keypadOpen) return;
     game.time += dt;
     for (const [key, effect] of game.itemEffects) {
       if (!effectActive(effect.until, game.time)) game.itemEffects.delete(key);
     }
     if (game.dismissedPickup && !itemInReach(game, game.dismissedPickup)) game.dismissedPickup = null;
+    let door = input.door ? nearbyDoor(game) : null;
     if (input.interact && (game.area === 'boys' || game.area === 'girls')) {
       const item = nearbyItem(game);
       if (item) pickupItem(game, item);
       else if (nearbySecret(game)) game.keypadOpen = true;
-      else useItem(game);
+      else {
+        door ??= nearbyDoor(game);
+        if (!door) useItem(game);
+      }
       if (game.phoneCall || game.keypadOpen) return;
     }
+    if (door) stealth.toggleDoor(game, door, PLAYER_RADIUS, GUARD_RADIUS);
     const distance = updatePlayer(game, input, dt);
+    stealth.updateSprintSound(game, distance);
+    stealth.closeOverdueDoors(game, PLAYER_RADIUS, GUARD_RADIUS);
     if (game.area === 'study') {
       updateStudy(game, distance);
       return;
@@ -959,22 +1180,33 @@
     }
 
     const inHome = floor.homeRoomId !== null && floor.roomsByTile[tile] === floor.homeRoomId;
-    if (inHome) clearAlert(floor);
+    if (inHome) clearAlert(floor, true);
+    stealth.hearPlayer(game, startInvestigation);
+    if (game.dev.disableThreats) {
+      game.alertCamera = null;
+      game.cameraAlertUntil = 0;
+      return;
+    }
     const tracked = !inHome && !effectActive(floor.empUntil, time) ? cameraGuard(game) : null;
     for (const guard of floor.guards) {
       if (effectActive(guard.stunnedUntil, time)) continue;
       const light = inHome ? null : guardLight(guard, floor, time);
-      updateGuard(floor, guard, player, light, dt, tracked === guard);
-      if (light && Math.hypot(player.x - guard.x, player.y - guard.y) <= PLAYER_RADIUS + GUARD_RADIUS) {
+      updateGuard(game, guard, light, dt, tracked === guard);
+      if (!game.dev.immune && light && Math.hypot(player.x - guard.x, player.y - guard.y) <= PLAYER_RADIUS + GUARD_RADIUS) {
         game.phase = 'caught';
         return;
       }
     }
   }
 
+  function nearbyDoor(game) {
+    return stealth.nearbyDoor(game, castRay);
+  }
+
   const core = {
     WIDTH, HEIGHT, PLAYER_RADIUS, GUARD_RADIUS, MAX_STAMINA, PLAYER_LIGHT, SHOT_DURATION, CAMERA_SCAN,
-    createFloor, createGame, step, guardLight, playerLight, maxStamina, nearbyItem, hasItemRoute, itemRoute, heldItem,
+    createFloor, createGame, jumpToFloor, step, guardLight, playerLight, maxStamina, nearbyItem, hasItemRoute, itemRoute, heldItem,
+    nearbyDoor, roomHallView, isAlerted,
     nearbySecret, revealPhoneLine, openSecretPassage, isStudyDesk,
     cameraAngle, cameraSeesPlayer, cameraSweepTiles,
     isWall, isSolid, tileAt, tileCenter, walkableTiles, castRay, seesTarget,
