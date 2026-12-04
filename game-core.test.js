@@ -476,6 +476,34 @@ test('sprinting is audible along nearby connected tiles, with silence through a 
   assert.deepEqual(game.events, []);
 });
 
+test('the student sends one message after three seconds of actual movement per sprint', () => {
+  const game = openFloor();
+  const { player, smartphone } = game;
+  const sprintRight = { x: 1, y: 0, sprint: true };
+  const sprintLeft = { x: -1, y: 0, sprint: true };
+  game.dev.unlimitedStamina = true;
+  smartphone.random = () => 0.4;
+  Object.assign(player, { x: 1.25, y: 10.5 });
+
+  tick(game, 240, sprintLeft);
+  tick(game, 240, { ...IDLE, sprint: true });
+  assert.deepEqual(smartphone.messages, []);
+
+  tick(game, 120, sprintRight);
+  tick(game, 1);
+  tick(game, 179, sprintRight);
+  assert.deepEqual(smartphone.messages, []);
+  tick(game, 1, sprintRight);
+  const expected = { room: '기숙사 문의방', sender: '학생', text: '밤시간에 복도에서 뛰는 행위는 자제해주세요.' };
+  assert.deepEqual(smartphone.messages, [expected]);
+  tick(game, 240, sprintLeft);
+  assert.deepEqual(smartphone.messages, [expected]);
+
+  tick(game, 1);
+  tick(game, 180, sprintRight);
+  assert.deepEqual(smartphone.messages, [expected, expected]);
+});
+
 test('sprinting is audible at seven corridor tiles and makes guards investigate faster', () => {
   const game = doorRoom();
   const { floor, player } = game;
@@ -726,6 +754,7 @@ test('breaking sight during the 0.75-second warning resets detection', () => {
   assert.equal(guard.mode, 'patrol');
   assert.ok(guard.noticeTime > 0.7);
   assert.equal(game.everDetected, false);
+  assert.deepEqual(game.smartphone.messages, []);
   const wall = core.tileAt(12, 10);
   game.floor.tiles[wall] = 1;
   tick(game, 1);
@@ -738,6 +767,13 @@ test('breaking sight during the 0.75-second warning resets detection', () => {
   assert.equal(guard.mode, 'chase');
   assert.equal(guard.noticeTime, 0);
   assert.equal(game.everDetected, true);
+  const expected = {
+    room: '기숙사 문의방', sender: '사감팀장',
+    text: '현재 무단이탈을 한 학생이 확인된 관계로 1층 출입문을 잠그도록 하겠습니다.',
+  };
+  assert.deepEqual(game.smartphone.messages, [expected]);
+  tick(game, 10);
+  assert.deepEqual(game.smartphone.messages, [expected]);
 });
 
 test('CCTV cannot see through walls and alerts the closest guard the instant the player touches its sweep', () => {
@@ -767,6 +803,7 @@ test('CCTV cannot see through walls and alerts the closest guard the instant the
   assert.equal(game.alertCamera, camera);
   assert.equal(near.mode, 'chase');
   assert.equal(game.everDetected, true);
+  assert.deepEqual(game.smartphone.messages.map(message => message.sender), ['사감팀장']);
   assert.deepEqual(near.lastSeen, { x: player.x, y: player.y });
   assert.equal(far.mode, 'patrol');
   assert.notEqual(core.cameraAngle(camera, 1), core.cameraAngle(camera, 0));
@@ -910,6 +947,8 @@ test('stairs preserve visited floors, and either side of the upward stair remain
   tick(game, 1);
   assert.equal(game.floor.number, 4);
   assert.equal(game.phase, 'playing');
+  const roommateMessage = { room: '룸메', sender: '룸메', text: '? 어디감' };
+  assert.deepEqual(game.smartphone.messages, [roommateMessage]);
   assert.equal(game.player.exhausted, true);
   assert.equal(game.player.stamina, 1);
   assert.ok(game.floor.guards.every(guard => guard.mode === 'patrol'));
@@ -943,6 +982,7 @@ test('stairs preserve visited floors, and either side of the upward stair remain
   tick(game, 1);
   assert.equal(game.floor, lower);
   assert.equal(core.tileAt(game.player.x, game.player.y, lower.width), lower.spawnTile - lower.width);
+  assert.deepEqual(game.smartphone.messages, [roommateMessage]);
 });
 
 test('a wider loop floor places the upward stair far from the downward stair', () => {
@@ -1052,6 +1092,7 @@ test('a confirmed sighting locks all first-floor exit tiles until the player bri
   assert.equal(cleanRun.keysCollected, 0);
   assert.equal(cleanRun.everDetected, false);
   assert.equal(core.jumpToFloor(cleanRun, 1), true);
+  assert.deepEqual(cleanRun.smartphone.messages, []);
   assert.equal(core.exitNeedsKey(cleanRun), false);
   Object.assign(cleanRun.player, core.tileCenter(cleanRun.floor.goalTile, cleanRun.floor.width));
   tick(cleanRun, 1);

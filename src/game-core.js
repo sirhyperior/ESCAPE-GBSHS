@@ -41,6 +41,13 @@
   const KEY_COUNT = 3;
   const PHONE_SPAWN_CHANCE = 0.14;
   const PHONE_BATTERY_LINE = '앗... 방전됐다';
+  const DORM_CHAT = '기숙사 문의방';
+  const SPRINT_MESSAGE_TIME = 3;
+  const SPRINT_MESSAGES = [
+    '뛰지 말아주세요ㅠ 시끄러워요',
+    '밤시간에 복도에서 뛰는 행위는 자제해주세요.',
+    '지금 복도에서 뛰는 분 누구인가요? 울려요...',
+  ];
   const ITEM_REACH = { range: 1.25, halfAngle: Math.PI, blocked: isSolid };
   const CRUMB_SPACING = 0.75;
   const SHOT_DURATION = 0.38;
@@ -374,6 +381,7 @@
     game.lastNoise = null;
     game.sprintDistance = null;
     game.nextSprintSoundAt = 0;
+    game.smartphone.sprintTime = 0;
   }
 
   function createGame(seed) {
@@ -385,6 +393,10 @@
       area: 'boys',
       secrets: new Map(),
       phoneCall: null,
+      smartphone: {
+        messages: [], sprintTime: 0, roommateMessaged: false,
+        random: randomSource(seed ^ 0xa7084fee),
+      },
       keypadOpen: false,
       study: null,
       phase: 'playing',
@@ -620,6 +632,15 @@
     player.exhausted = true;
   }
 
+  function updateSprintMessage({ smartphone, area }, sprintTime) {
+    const previous = smartphone.sprintTime;
+    smartphone.sprintTime = sprintTime > 0 && (area === 'boys' || area === 'girls')
+      ? previous + sprintTime : 0;
+    if (previous < SPRINT_MESSAGE_TIME - EPSILON && smartphone.sprintTime >= SPRINT_MESSAGE_TIME - EPSILON) {
+      smartphone.messages.push({ room: DORM_CHAT, sender: '학생', text: choose(SPRINT_MESSAGES, smartphone.random) });
+    }
+  }
+
   function updatePlayer(game, input, dt) {
     const { player, floor } = game;
     if (game.dev.unlimitedStamina) {
@@ -655,6 +676,7 @@
     }
 
     player.sprinting = distance > EPSILON && sprintTime > 0;
+    updateSprintMessage(game, player.sprinting ? sprintTime : 0);
     player.speedBoosted = boost > 1 || (player.sprinting && sneakers);
     player.recovering = false;
     if (player.sprinting) {
@@ -1146,6 +1168,13 @@
     updateWitnessedDoor(floor, guard, player, directSight);
     if (visible) {
       if (!isAlerted(guard)) guard.pathTarget = -1;
+      if (!game.everDetected) {
+        game.smartphone.messages.push({
+          room: DORM_CHAT,
+          sender: '사감팀장',
+          text: '현재 무단이탈을 한 학생이 확인된 관계로 1층 출입문을 잠그도록 하겠습니다.',
+        });
+      }
       game.everDetected = true;
       guard.mode = 'chase';
       guard.investigation = null;
@@ -1221,6 +1250,10 @@
       }
       if (floor.number === 1 && !goingUp) game.phase = 'escaped';
       else {
+        if (!goingUp && floor.number === 5 && !game.smartphone.roommateMessaged) {
+          game.smartphone.roommateMessaged = true;
+          game.smartphone.messages.push({ room: '룸메', sender: '룸메', text: '? 어디감' });
+        }
         clearAlert(floor);
         enterFloor(game, floor.number + (goingUp ? 1 : -1));
       }

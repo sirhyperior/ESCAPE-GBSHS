@@ -7,6 +7,7 @@
   const horror = window.DormHorror;
   const audio = window.DormAudio.create();
   const dialogue = window.DormDialogue.create(document.getElementById('dialogue'), audio.playDialogue);
+  const smartphone = window.DormPhone.create();
   const canvas = document.getElementById('scene');
   const context = canvas.getContext('2d', { alpha: false });
   const hud = document.getElementById('hud');
@@ -54,7 +55,7 @@
   const seedCaption = document.getElementById('seed-caption');
   const soundToggle = document.getElementById('sound-toggle');
   const developerToggle = document.getElementById('developer-toggle');
-  const movementKeys = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight']);
+  const movementKeys = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft']);
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const STEP = 1 / 60;
   const FULL_TURN = 2 * Math.PI;
@@ -153,15 +154,11 @@
     audio.setEnabled(soundEnabled && !document.hidden);
   }
 
-  function sprintHeld() {
-    return keys.has('ShiftLeft') || keys.has('ShiftRight');
-  }
-
   function input() {
     const controls = {
       x: Number(keys.has('ArrowRight')) - Number(keys.has('ArrowLeft')),
       y: Number(keys.has('ArrowDown')) - Number(keys.has('ArrowUp')),
-      sprint: sprintHeld(),
+      sprint: keys.has('ShiftLeft'),
       sprintReleased,
       interact: interactPressed,
       door: doorPressed,
@@ -185,6 +182,7 @@
     }
     const settings = developer && game?.dev;
     game = core.createGame(seed);
+    smartphone.reset();
     if (settings) Object.assign(game.dev, settings);
     view = 'playing';
     startButton.blur();
@@ -203,8 +201,10 @@
 
   function setDeveloperPause(paused) {
     const now = performance.now();
-    if (paused) pausedAt = now;
-    else startedAt += now - pausedAt;
+    if (paused) {
+      pausedAt = now;
+      smartphone.suspend();
+    } else startedAt += now - pausedAt;
     clearKeys();
     dirty = true;
   }
@@ -245,7 +245,10 @@
     floorAnnouncement.textContent = kind === 'floor' ? name : '';
     floorAnnouncement.hidden = kind !== 'floor';
     transitionOverlay.hidden = false;
-    if (kind !== 'floor') hud.hidden = true;
+    if (kind !== 'floor') {
+      smartphone.suspend();
+      hud.hidden = true;
+    }
   }
 
   function formatDuration(milliseconds) {
@@ -258,6 +261,7 @@
   function showResult() {
     view = game.phase;
     const escaped = view === 'escaped';
+    smartphone.suspend();
     clearKeys();
     hud.hidden = true;
     audio.setAtmosphere(false);
@@ -278,6 +282,7 @@
 
   function showScare() {
     view = 'scared';
+    smartphone.suspend();
     clearKeys();
     hud.hidden = true;
     scareScreen.hidden = false;
@@ -318,6 +323,7 @@
   function openKeypad() {
     enteredDigits = '';
     renderKeypad();
+    smartphone.suspend();
     clearKeys();
     secretPrompt.hidden = true;
     keypad.showModal();
@@ -376,7 +382,7 @@
     staminaPanel.toggleAttribute('data-exhausted', game.player.exhausted);
     staminaPanel.toggleAttribute('data-recovering', game.player.recovering);
     staminaPanel.toggleAttribute('data-restored', burstActive(game.player.staminaRestoredAt));
-    const fatigueMessage = game.player.exhausted ? '지침 · 회복 중' : game.player.sprintLocked ? 'Shift 키 놓기' : '';
+    const fatigueMessage = game.player.exhausted ? '지침 · 회복 중' : game.player.sprintLocked ? '왼쪽 Shift 키 놓기' : '';
     if (fatigue.textContent !== fatigueMessage) fatigue.textContent = fatigueMessage;
     fatigue.hidden = fatigueMessage === '';
 
@@ -391,6 +397,9 @@
     if (alert.textContent !== status) alert.textContent = status;
     alert.hidden = status === '';
     developerToggle.disabled = Boolean(transition || dialogue.active || keypad.open);
+    if (game.phase === 'playing' && !keypad.open && !developer?.open) {
+      smartphone.update(game.smartphone.messages, game.time);
+    }
     updateEffectHud();
     updateItemHud();
     const door = transition ? null : core.nearbyDoor(game);
@@ -1006,6 +1015,27 @@
     }
   }
 
+  function drawInvestigationMarks(floor, guards, player, light, hallView) {
+    const { tiles, width } = floor;
+    context.save();
+    context.font = `800 0.36px ${GAME_FONT}`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.lineJoin = 'round';
+    context.lineWidth = 0.065;
+    context.strokeStyle = '#151510';
+    context.fillStyle = '#ffe0a1';
+    for (const guard of guards) {
+      if (guard.mode !== 'investigate' || guard.stunnedUntil > game.time) continue;
+      const inLight = core.seesTarget(tiles, player, guard, light, width);
+      if (!inLight && (!hallView || !core.seesTarget(tiles, hallView, guard, ROOM_HALL_LIGHT, width))) continue;
+      context.globalAlpha = inLight ? 1 : 0.75;
+      context.strokeText('?', guard.x, guard.y - 0.58);
+      context.fillText('?', guard.x, guard.y - 0.58);
+    }
+    context.restore();
+  }
+
   function drawRoomHall(floor, view, paths, guards, lamps, cameras, threatsEnabled) {
     paths.roomHallBeam ??= beamPath(floor, view, ROOM_HALL_LIGHT);
     const beam = paths.roomHallBeam;
@@ -1175,6 +1205,7 @@
     if (!dialogue.active) drawPlayerEffects(player);
     art.drawActor(context, player, core.PLAYER_RADIUS, '#fff0b7', playerAnimation);
     drawShot();
+    if (threatsEnabled) drawInvestigationMarks(floor, guards, player, playerLight, hallView);
     context.restore();
     if (threatsEnabled) drawTrackedGuards(guards, player, scale);
   }
@@ -1274,6 +1305,17 @@
       }
       return;
     }
+    const enter = event.key === 'Enter';
+    if (view === 'playing' && enter) {
+      event.preventDefault();
+      if (game.phase === 'playing' && !event.repeat) smartphone.toggle(game.smartphone.messages);
+      return;
+    }
+    if (smartphone.open && (event.code === 'KeyA' || event.code === 'KeyZ')) {
+      event.preventDefault();
+      smartphone.move(event.code === 'KeyA' ? -1 : 1);
+      return;
+    }
     const interact = event.code === 'Space';
     const door = event.code === 'KeyE';
     if (interact && (event.target === soundToggle || event.target === developerToggle)) return;
@@ -1291,7 +1333,7 @@
     }
     if (view !== 'playing') {
       if (!scareScreen.hidden) return;
-      if (event.key === 'Enter' && !event.repeat && document.activeElement !== soundToggle) {
+      if (enter && !event.repeat && document.activeElement !== soundToggle) {
         event.preventDefault();
         startGame();
       }
@@ -1307,7 +1349,7 @@
 
   window.addEventListener('keyup', event => {
     keys.delete(event.code);
-    if ((event.code === 'ShiftLeft' || event.code === 'ShiftRight') && !sprintHeld()) sprintReleased = true;
+    if (event.code === 'ShiftLeft') sprintReleased = true;
   });
   window.addEventListener('blur', clearKeys);
   document.addEventListener('visibilitychange', () => {

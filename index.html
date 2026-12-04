@@ -15,6 +15,7 @@
     <script src="src/game-art.js" defer></script>
     <script src="src/game-horror.js" defer></script>
     <script src="src/game-dev.js" defer></script>
+    <script src="src/game-phone.js" defer></script>
     <script src="src/game.js" defer></script>
   </head>
   <body>
@@ -27,6 +28,7 @@
           <div class="floor-number"><span id="floor">5</span><span class="floor-unit" id="floor-unit">층</span></div>
           <span class="objective" id="objective">아래층 계단 찾기</span>
           <span class="key-possession" id="key-possession" role="status" hidden><canvas width="12" height="12" aria-hidden="true"></canvas>열쇠 소지</span>
+          <button type="button" class="developer-toggle" id="developer-toggle" aria-haspopup="dialog" hidden><kbd>F2</kbd> 개발 도구</button>
         </div>
 
         <div class="item-card secret-prompt" id="secret-prompt" role="status" hidden>
@@ -75,18 +77,16 @@
           </div>
         </div>
 
-        <div class="play-controls" aria-label="조작법">
-          <span><kbd aria-label="화살표 키">↑ ↓ ← →</kbd> 이동</span>
-          <span><kbd>Shift</kbd> 달리기</span>
-          <span><kbd>E</kbd> 문 열기 · 닫기</span>
-          <span><kbd>Space</kbd> 문 · 줍기 · 사용</span>
-          <button type="button" class="developer-toggle" id="developer-toggle" aria-haspopup="dialog" hidden><kbd>F2</kbd> 개발 도구</button>
-        </div>
-
         <figure class="developer-map" id="developer-map" hidden>
           <canvas width="270" height="155" aria-hidden="true"></canvas>
           <figcaption>청록 경로 · 적색 닫힌 문 · 황색 소음</figcaption>
         </figure>
+
+        <div class="smartphone-notification" id="smartphone-notification" role="status" aria-label="새 메시지" aria-atomic="true" hidden>
+          <strong></strong>
+          <p></p>
+          <span><kbd>Enter</kbd> 확인</span>
+        </div>
       </div>
 
       <div class="scene-transition" id="scene-transition" hidden>
@@ -99,6 +99,23 @@
           <p class="dialogue-readable" role="status"></p>
           <div class="dialogue-controls"><kbd>Space</kbd><span class="dialogue-action"></span></div>
         </div>
+      </div>
+
+      <div class="smartphone-layer">
+        <section class="smartphone" id="smartphone" aria-label="스마트폰" hidden>
+          <div class="smartphone-screen">
+            <header class="smartphone-header"><h2>메시지</h2><kbd>Enter</kbd> 닫기</header>
+            <p class="smartphone-empty" id="smartphone-empty">받은 메시지가 없습니다.</p>
+            <div class="smartphone-inbox" id="smartphone-inbox" hidden>
+              <ul class="smartphone-rooms" id="smartphone-rooms" aria-label="대화방"></ul>
+              <section class="smartphone-chat" aria-labelledby="smartphone-room-name">
+                <h3 id="smartphone-room-name"></h3>
+                <ol class="smartphone-messages" id="smartphone-messages" role="log" aria-label="받은 메시지" tabindex="0"></ol>
+              </section>
+            </div>
+            <footer class="smartphone-keys" id="smartphone-keys" hidden><span><kbd>A</kbd> 위</span><span><kbd>Z</kbd> 아래</span></footer>
+          </div>
+        </section>
       </div>
 
       <dialog class="keypad" id="keypad" aria-labelledby="keypad-title" aria-describedby="keypad-help">
@@ -168,9 +185,10 @@
           <button class="start-button" id="start" type="button"><span id="start-label">탈출 시작</span><span id="start-icon" aria-hidden="true">↘</span></button>
           <div class="start-controls" id="start-controls" aria-label="조작법">
             <span><kbd aria-label="화살표 키">← ↑ ↓ →</kbd> 이동</span>
-            <span><kbd>Shift</kbd> 달리기</span>
+            <span><kbd>왼쪽 Shift</kbd> 달리기</span>
             <span><kbd>E</kbd> 문 열기 · 닫기</span>
             <span><kbd>Space</kbd> 대사 · 문 · 줍기 · 사용</span>
+            <span><kbd>Enter</kbd> 스마트폰</span>
           </div>
         </div>
       </section>

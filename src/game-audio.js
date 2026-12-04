@@ -2,8 +2,14 @@
   'use strict';
 
   const MASTER_GAIN = 0.72;
+  const WALK_STEP_VOLUME = 0.63;
+  const SPRINT_STEP_VOLUME = 0.93;
+  const DOOR_OPEN_VOLUME = 0.155;
+  const DOOR_CLOSE_VOLUME = 0.43;
   const RESTING_BPM = 60;
   const MAX_HEARTBEAT_BPM = 160;
+  const RESTING_HEARTBEAT_VOLUME = 0.82;
+  const MAX_HEARTBEAT_VOLUME = 1.33;
   const ALERT_BPM = { warning: 94, search: 114, chase: 142 };
   const AudioContext = root.AudioContext || root.webkitAudioContext;
 
@@ -20,12 +26,12 @@
     const latch = loadSample('assets/audio/metal-latch.ogg');
     const doorOpen = loadSample('assets/audio/door-open.mp3');
     const doorClose = loadSample('assets/audio/door-close.wav');
-    const heartbeat = loadSample('assets/audio/heartbeat.wav');
+    const heartbeats = Array.from({ length: 2 }, () => loadSample('assets/audio/heartbeat.m4a'));
     const steps = {
       concrete: [loadSample('assets/audio/step-concrete-1.ogg'), loadSample('assets/audio/step-concrete-2.ogg')],
       wood: [loadSample('assets/audio/step-wood-1.ogg'), loadSample('assets/audio/step-wood-2.ogg')],
     };
-    const samples = [scare, escape, impact, latch, doorOpen, doorClose, heartbeat, ...steps.concrete, ...steps.wood];
+    const samples = [scare, escape, impact, latch, doorOpen, doorClose, ...heartbeats, ...steps.concrete, ...steps.wood];
     scare.volume = MASTER_GAIN;
     let context;
     let output;
@@ -35,9 +41,9 @@
     let enabled = true;
     let stride = 0.25;
     let stepSide = 0;
-    let breath = 0.45;
     let heartRate = RESTING_BPM;
     let beatProgress = 0;
+    let heartbeatIndex = 0;
 
     async function unlock() {
       if (!enabled || !AudioContext) return false;
@@ -80,7 +86,6 @@
       enabled = Boolean(value);
       if (!enabled) samples.forEach(stopSample);
       stride = 0.25;
-      breath = 0.45;
       heartRate = RESTING_BPM;
       beatProgress = 0;
       if (!output) return;
@@ -116,7 +121,7 @@
     function setAtmosphere(playing) {
       atmosphere = playing;
       if (!playing) {
-        stopSample(heartbeat);
+        heartbeats.forEach(stopSample);
         heartRate = RESTING_BPM;
         beatProgress = 0;
       }
@@ -164,23 +169,24 @@
 
     function footstep(sprinting, onWood) {
       const surface = onWood ? steps.wood : steps.concrete;
+      const volume = sprinting ? SPRINT_STEP_VOLUME : WALK_STEP_VOLUME;
       stepSide = (stepSide + 1) % surface.length;
-      if (playSample(surface[stepSide], sprinting ? 0.86 : 0.49, 0.95 + Math.random() * 0.10) || !ready()) return;
+      if (playSample(surface[stepSide], volume, 0.95 + Math.random() * 0.10) || !ready()) return;
       const now = context.currentTime + 0.006;
       const pitch = 91 + Math.random() * 15;
-      tone(now, 0.092, sprinting ? 0.17 : 0.11, pitch, 49);
-      noiseVoice(now + 0.018, 0.102, 0.009, sprinting ? 0.22 : 0.16, 1090, 600);
+      tone(now, 0.092, volume * 0.22, pitch, 49);
+      noiseVoice(now + 0.018, 0.102, 0.009, volume * 0.27, 1090, 600);
     }
 
-    function breathing(now, strained) {
-      const length = strained ? 0.35 : 0.47;
-      const volume = strained ? 0.16 : 0.071;
-      noiseVoice(now, length, length * 0.46, volume * 0.7, 670, 1000);
-      noiseVoice(now + length + 0.07, length * 1.15, length * 0.21, volume, 940, 500);
+    function playHeartbeat(volume, interval) {
+      // Alternate media elements so a new beat does not cut off the previous tail while seeking.
+      const heartbeat = heartbeats[heartbeatIndex];
+      const rate = Math.max(1, heartbeat.duration / interval);
+      if (playSample(heartbeat, volume, rate)) heartbeatIndex = (heartbeatIndex + 1) % heartbeats.length;
     }
 
-    function updateHeartbeat(alert, moving, sprinting, exhausted, elapsed) {
-      const exertion = sprinting ? 120 : exhausted ? 99 : moving ? 73 : RESTING_BPM;
+    function updateHeartbeat(alert, sprinting, exhausted, elapsed) {
+      const exertion = sprinting ? 120 : exhausted ? 99 : RESTING_BPM;
       const threat = ALERT_BPM[alert] ?? RESTING_BPM;
       const target = alert === 'chase' && sprinting ? MAX_HEARTBEAT_BPM : Math.max(exertion, threat);
       const response = target > heartRate ? 0.5 : 2.2;
@@ -190,15 +196,14 @@
 
       beatProgress -= 1;
       const intensity = (heartRate - RESTING_BPM) / (MAX_HEARTBEAT_BPM - RESTING_BPM);
-      playSample(heartbeat, 0.11 + 0.53 * intensity);
+      const volume = RESTING_HEARTBEAT_VOLUME * (MAX_HEARTBEAT_VOLUME / RESTING_HEARTBEAT_VOLUME) ** intensity;
+      playHeartbeat(volume, 60 / heartRate);
     }
 
     function update({ speed, sprinting, onWood, exhausted, alert }, dt) {
       if (!ready() || !Number.isFinite(dt) || dt <= 0) return;
       const elapsed = Math.min(dt, 0.1);
-      const now = context.currentTime + 0.006;
       const moving = speed > 0.15;
-      const strained = sprinting || exhausted;
 
       if (moving && !sprinting) {
         stride += Math.min(speed, 8) * elapsed / 0.93;
@@ -210,13 +215,7 @@
         stride = 0.25;
       }
 
-      breath += elapsed / (strained ? 1.65 : moving ? 2.85 : 4.1);
-      if (breath >= 1) {
-        breath %= 1;
-        breathing(now, strained);
-      }
-
-      updateHeartbeat(alert, moving, sprinting, exhausted, elapsed);
+      updateHeartbeat(alert, sprinting, exhausted, elapsed);
     }
 
     function play(event) {
@@ -238,7 +237,7 @@
         tone(now, 0.3, 0.041, 121, 54);
       } else if (event === 'caught') {
         playSample(impact, 0.46, 0.82);
-        playSample(heartbeat, 0.68);
+        playHeartbeat(MAX_HEARTBEAT_VOLUME, 60 / MAX_HEARTBEAT_BPM);
       }
     }
 
@@ -250,8 +249,10 @@
       }
       const opening = event.type === 'door-open';
       const distance = Math.hypot(listener.x - event.x, listener.y - event.y);
-      const volume = (opening ? 0.78 : 0.53) * Math.max(0, 1 - distance / 10);
-      if (volume > 0.03) playSample(opening ? doorOpen : doorClose, volume);
+      const falloff = 1 - distance / 10;
+      if (falloff <= 0.05) return;
+      const volume = opening ? DOOR_OPEN_VOLUME : DOOR_CLOSE_VOLUME;
+      playSample(opening ? doorOpen : doorClose, volume * falloff);
     }
 
     function playDialogue(character) {

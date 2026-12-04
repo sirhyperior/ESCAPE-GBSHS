@@ -29,7 +29,7 @@ body {
 
 [hidden] { display: none !important; }
 
-.game, #scene, .hud, .screen {
+.game, #scene, .hud, .smartphone-layer, .screen {
   position: fixed;
   inset: 0;
 }
@@ -40,7 +40,7 @@ body {
   height: 100%;
 }
 
-.hud {
+.hud, .smartphone-layer {
   pointer-events: none;
   margin: clamp(16px, 3vw, 44px);
 }
@@ -56,7 +56,7 @@ body {
 
 .hud[data-chase]::before { opacity: 1; }
 
-.floor-panel, .stamina-panel, .play-controls, .alert {
+.floor-panel, .stamina-panel, .alert {
   position: absolute;
 }
 
@@ -282,7 +282,7 @@ body {
   color: #f5d28e;
 }
 
-.play-controls, .start-controls {
+.start-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -291,8 +291,164 @@ body {
   font-size: 14px;
 }
 
-.play-controls { left: 0; bottom: 0; gap: 8px 14px; }
-.play-controls span, .start-controls span { white-space: nowrap; }
+.start-controls span { white-space: nowrap; }
+
+.smartphone, .smartphone-notification {
+  position: absolute;
+  right: 0;
+  bottom: 48px;
+  width: min(354px, 100%);
+}
+
+.smartphone {
+  height: min(460px, calc(100% - 48px), max(200px, calc(100% - 216px)));
+  padding: 9px;
+  border: 1px solid #687975;
+  border-radius: 23px;
+  background: #161f20;
+  box-shadow: 0 12px 38px #000b, inset 0 0 0 2px #0a1112;
+  animation: smartphone-rise 200ms ease-out both;
+}
+
+@keyframes smartphone-rise {
+  from { opacity: 0; transform: translateY(105%); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.dialogue:not([hidden]) + .smartphone-layer {
+  top: 50%;
+  margin-top: 0;
+}
+
+.dialogue:not([hidden]) + .smartphone-layer .smartphone {
+  height: min(460px, calc(100% - 48px));
+}
+
+.smartphone-screen {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 15px;
+  background: #e8eae6;
+  color: #202b2b;
+  font-size: 13px;
+}
+
+.smartphone-header, .smartphone-keys {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 9px 12px;
+  background: #ecefe9;
+  color: #44514e;
+  font-size: 12px;
+}
+
+.smartphone-header { border-bottom: 1px solid #bbc7c1; }
+.smartphone-header h2 { margin: 0 auto 0 0; color: #222b28; font-size: 16px; }
+.smartphone kbd {
+  margin: 0;
+  padding: 2px 4px;
+  border: 1px solid #a1afa9;
+  border-radius: 3px;
+  background: #f8faf6;
+  color: #2b3935;
+  font: inherit;
+  font-weight: 700;
+}
+
+.smartphone-empty { margin: auto; padding: 14px; color: #44514e; }
+
+.smartphone-inbox {
+  display: grid;
+  grid-template-columns: clamp(88px, 40%, 132px) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.smartphone-rooms, .smartphone-messages { margin: 0; padding: 0; list-style: none; }
+
+.smartphone-rooms li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 11px 7px;
+  border-left: 3px solid transparent;
+  font-weight: 700;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.smartphone-rooms [aria-current='true'] { border-color: #8a620d; background: #f5e7aa; }
+
+.smartphone-unread {
+  flex: none;
+  min-width: 18px;
+  padding: 1px 4px;
+  border-radius: 12px;
+  background: #8f3224;
+  color: #fff8f0;
+  font-size: 11px;
+  text-align: center;
+}
+
+.smartphone-chat {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid #aebec1;
+  background: #bfcfd8;
+}
+
+.smartphone-chat h3 {
+  margin: 0;
+  padding: 10px;
+  border-bottom: 1px solid #a9bbc5;
+  font-size: 13px;
+}
+
+.smartphone-messages {
+  padding: 10px;
+  overflow-y: auto;
+  pointer-events: auto;
+  scrollbar-color: #62777f #bfcfd8;
+}
+
+.smartphone-messages:focus-visible { outline: 2px solid #3e5660; outline-offset: -2px; }
+.smartphone-messages li + li { margin-top: 10px; }
+.smartphone-messages li > span { display: block; margin-bottom: 4px; font-size: 12px; font-weight: 700; }
+.smartphone-messages p {
+  width: fit-content;
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 2px 9px 9px;
+  background: #fbfcf7;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.smartphone-keys { justify-content: flex-end; gap: 12px; border-top: 1px solid #bbc7c1; }
+
+.smartphone-notification {
+  display: grid;
+  gap: 5px;
+  padding: 11px 13px;
+  border: 1px solid #6e7d73;
+  border-left: 3px solid #e2ca75;
+  border-radius: 4px;
+  background: #15201ff7;
+  box-shadow: 0 6px 18px #0008;
+  color: var(--paper);
+  font-size: 13px;
+}
+
+.smartphone-notification strong { color: #f5dda1; }
+.smartphone-notification p { margin: 0; line-height: 1.45; }
+.smartphone-notification span { justify-self: end; color: #d7e0d8; }
+.smartphone-notification kbd { margin: 0; font: inherit; }
 
 .scene-transition {
   position: fixed;
@@ -874,6 +1030,7 @@ button:focus-visible { outline: 2px solid var(--paper); outline-offset: 5px; }
 
 .developer-toggle {
   pointer-events: auto;
+  justify-self: start;
   min-height: 36px;
   margin: 0;
   padding: 0 7px 0 4px;
@@ -930,12 +1087,12 @@ button:focus-visible { outline: 2px solid var(--paper); outline-offset: 5px; }
       linear-gradient(0deg, #0b1513e6, transparent 58%);
   }
   .alert { top: 119px; }
-  .play-controls { max-width: calc(100% - 112px); gap: 5px 10px; }
   .floor-panel { padding: 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .hud::before { transition: none; }
+  .smartphone { animation: none; }
   .scene-transition, .floor-announcement {
     animation: none !important;
   }
